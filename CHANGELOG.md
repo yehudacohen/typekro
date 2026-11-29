@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.1] - 2026-11-28
+
+### Fixed
+
+- **NATS stream-scoped users can open a JetStream client.** `jetstream()` and `jetstreamManager()`
+  first publish to `$JS.API.INFO`, which the `jetStream: { streams }` grant withheld, so the server
+  answered with a permissions violation. The scoped publish subjects now include `$JS.API.INFO`. It
+  returns account information and names no stream, so the per-stream scope is otherwise unchanged;
+  stream listing (`STREAM.NAMES`, `STREAM.LIST`) stays withheld (#320).
+
 ## [0.51.0] - 2026-11-24
 
 ### Added
