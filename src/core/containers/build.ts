@@ -72,51 +72,155 @@ function digestFromInspectOutput(output: string): string {
   return candidate;
 }
 
+/**
+ * Verify a push by its content address. BuildKit reports the manifest digest it pushed; the
+ * registry must serve that digest by reference. Registries need not make a pushed tag readable
+ * at once (Amazon ECR documents no read-after-write consistency for tags), so the tag read is
+ * secondary: a tag the registry cannot resolve yet does not fail a proven push. A tag that
+ * resolves to other content fails at once when it is fixed (content-derived, or immutable in the
+ * registry), because then it names another build's content; a mutable tag may still serve its
+ * previous manifest, so it fails only if it keeps doing so past the operation timeout.
+ */
 async function verifyPublishedDigest(
   taggedImageUri: string,
+  tagFixed: boolean,
   metadataPath: string,
   session: RegistrySession,
   builder: string | undefined,
   timeout: number,
   signal: AbortSignal | undefined
 ): Promise<string> {
-  const inspected = await execDocker(
-    [
-      'buildx',
-      'imagetools',
-      'inspect',
-      taggedImageUri,
-      ...(builder ? ['--builder', builder] : []),
-      '--format',
-      '{{json .Manifest.Digest}}',
-    ],
-    {
-      quiet: true,
-      timeout,
-      ...(session.environment ? { environment: session.environment } : {}),
-      ...(signal ? { signal } : {}),
-    }
-  );
-  const digest = digestFromInspectOutput(inspected.stdout);
-  try {
-    const metadata = JSON.parse(await readFile(metadataPath, 'utf8')) as Record<string, unknown>;
-    const pushedDigest = metadata['containerimage.digest'];
-    if (typeof pushedDigest === 'string' && pushedDigest !== digest) {
+  const pushedDigest = await readPushedDigest(metadataPath);
+  if (pushedDigest === undefined) {
+    const digest = await inspectManifestDigest(taggedImageUri, session, builder, timeout, signal);
+    if (digest === undefined) {
       throw ContainerBuildError.digestVerificationFailed(
-        `BuildKit reported ${pushedDigest}, registry returned ${digest}`
+        `the registry has no manifest for ${taggedImageUri} after the push, and BuildKit reported no digest`
       );
     }
+    return digest;
+  }
+  const digestReference = `${repositoryFromTaggedUri(taggedImageUri)}@${pushedDigest}`;
+  // The registry may not serve a just-pushed manifest by digest at once either, so absence is re-read
+  // like a mutable tag; a different digest under the content address can never settle.
+  const backoff = registryReadBackoff(timeout, signal);
+  for (;;) {
+    const served = await inspectManifestDigest(digestReference, session, builder, timeout, signal);
+    if (served === pushedDigest) break;
+    if (served !== undefined) {
+      throw ContainerBuildError.digestVerificationFailed(
+        `BuildKit reported ${pushedDigest}, registry returned ${served}`
+      );
+    }
+    if (!(await backoff.wait())) {
+      throw ContainerBuildError.digestVerificationFailed(
+        `BuildKit reported ${pushedDigest}, but the registry served no manifest ${digestReference} within ${timeout}ms`
+      );
+    }
+  }
+  await awaitTagConvergence(
+    taggedImageUri,
+    tagFixed,
+    pushedDigest,
+    session,
+    builder,
+    timeout,
+    signal
+  );
+  return pushedDigest;
+}
+
+async function readPushedDigest(metadataPath: string): Promise<string | undefined> {
+  let metadata: unknown;
+  try {
+    metadata = JSON.parse(await readFile(metadataPath, 'utf8'));
   } catch (error) {
-    if (error instanceof ContainerBuildError) throw error;
     logger.debug('Buildx metadata did not contain a comparable digest', {
       error: error instanceof Error ? error.message : String(error),
     });
+    return undefined;
   }
-  return digest;
+  const pushedDigest =
+    metadata && typeof metadata === 'object'
+      ? Reflect.get(metadata, 'containerimage.digest')
+      : undefined;
+  if (pushedDigest === undefined) return undefined;
+  if (typeof pushedDigest !== 'string' || !DIGEST_PATTERN.test(pushedDigest)) {
+    throw ContainerBuildError.digestVerificationFailed(
+      `BuildKit reported a malformed digest "${String(pushedDigest).slice(0, 160)}"`
+    );
+  }
+  return pushedDigest;
 }
 
-async function inspectPublishedDigest(
+async function awaitTagConvergence(
   taggedImageUri: string,
+  tagFixed: boolean,
+  pushedDigest: string,
+  session: RegistrySession,
+  builder: string | undefined,
+  timeout: number,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  const backoff = registryReadBackoff(timeout, signal);
+  for (;;) {
+    const tagged = await inspectManifestDigest(taggedImageUri, session, builder, timeout, signal);
+    if (tagged === undefined) {
+      logger.debug('Pushed tag is not readable yet; the digest reference proved the push', {
+        taggedImageUri,
+        digest: pushedDigest,
+      });
+      return;
+    }
+    if (tagged === pushedDigest) return;
+    if (tagFixed) {
+      throw ContainerBuildError.digestVerificationFailed(
+        `${taggedImageUri} resolves to ${tagged}, not the pushed ${pushedDigest}; the tag is content-derived or immutable, so it names other content`
+      );
+    }
+    if (!(await backoff.wait())) {
+      throw ContainerBuildError.digestVerificationFailed(
+        `${taggedImageUri} still resolves to ${tagged}, not the pushed ${pushedDigest}`
+      );
+    }
+  }
+}
+
+/**
+ * Waits between registry re-reads: 250 ms doubling to at most 4 s, bounded by the operation timeout.
+ * `wait()` resolves false, without waiting, once the next wait would pass the deadline.
+ */
+function registryReadBackoff(timeout: number, signal: AbortSignal | undefined) {
+  const deadline = Date.now() + timeout;
+  let delay = 250;
+  return {
+    async wait(): Promise<boolean> {
+      if (Date.now() + delay > deadline) return false;
+      await abortableDelay(delay, signal);
+      delay = Math.min(delay * 2, 4_000);
+      return true;
+    },
+  };
+}
+
+function abortableDelay(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) return Promise.reject(ContainerBuildError.cancelled());
+  return new Promise((resolveDelay, rejectDelay) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      rejectDelay(ContainerBuildError.cancelled());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolveDelay();
+    }, milliseconds);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** Resolve a tag or digest reference to its manifest digest; undefined when positively absent. */
+async function inspectManifestDigest(
+  reference: string,
   session: RegistrySession,
   builder: string | undefined,
   timeout: number,
@@ -128,7 +232,7 @@ async function inspectPublishedDigest(
         'buildx',
         'imagetools',
         'inspect',
-        taggedImageUri,
+        reference,
         ...(builder ? ['--builder', builder] : []),
         '--format',
         '{{json .Manifest.Digest}}',
@@ -148,22 +252,22 @@ async function inspectPublishedDigest(
     if (error instanceof ContainerBuildError && error.code === 'DIGEST_VERIFICATION_FAILED') {
       throw error;
     }
-    if (manifestWasPositivelyNotFound(error, taggedImageUri)) {
-      logger.debug('Container tag is not available for adoption', { taggedImageUri });
+    if (manifestWasPositivelyNotFound(error, reference)) {
+      logger.debug('Container reference is not available in the registry', { reference });
       return undefined;
     }
     const cause = error instanceof Error ? error : new Error(String(error));
-    throw ContainerBuildError.tagInspectionFailed(taggedImageUri, cause);
+    throw ContainerBuildError.tagInspectionFailed(reference, cause);
   }
 }
 
-function manifestWasPositivelyNotFound(error: unknown, taggedImageUri: string): boolean {
+function manifestWasPositivelyNotFound(error: unknown, reference: string): boolean {
   if (!(error instanceof ContainerBuildError) || error.code !== 'DOCKER_COMMAND_FAILED') {
     return false;
   }
   const stderr = error.command?.stderr;
   if (typeof stderr !== 'string') return false;
-  const target = taggedImageUri.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const target = reference.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const knownAbsence = new RegExp(
     `^ERROR:\\s+${target}:\\s+(?:not found|manifest unknown(?::.*)?|manifest_unknown(?::.*)?|no such manifest(?::.*)?)\\s*$`,
     'i'
@@ -225,6 +329,8 @@ export async function buildContainer(
     );
   }
   const platforms = resolvePlatforms(options);
+  // An adoptable tag is derived from the complete build input, and the built-in hash from the context.
+  const tagIsContentDerived = existingTagPolicy === 'adopt' || options.tag === 'content-hash';
   let tag = options.tag ?? 'latest';
   if (tag === 'content-hash') tag = await computeContentHash(contextPath, dockerfilePath);
 
@@ -279,7 +385,7 @@ export async function buildContainer(
         await createTemporaryBuilder(builder, session, timeout, signal);
       }
       if (existingTagPolicy === 'adopt') {
-        const digest = await inspectPublishedDigest(
+        const digest = await inspectManifestDigest(
           taggedImageUri,
           session,
           builder?.name,
@@ -327,6 +433,7 @@ export async function buildContainer(
       );
       const digest = await verifyPublishedDigest(
         taggedImageUri,
+        tagIsContentDerived || session.tagMutability === 'immutable',
         metadataPath,
         session,
         builder?.name,

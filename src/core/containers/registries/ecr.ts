@@ -48,7 +48,10 @@ export class EcrRegistryHandler implements RegistryHandler {
     timeout: number,
     signal?: AbortSignal
   ): Promise<RegistrySession> {
-    if (this.config.createRepository !== false) await this.ensureRepositoryExists(imageName);
+    const tagMutability =
+      this.config.createRepository !== false
+        ? await this.ensureRepositoryExists(imageName)
+        : undefined;
     try {
       const authResponse = await this.ecrClient.send(new GetAuthorizationTokenCommand({}));
       const authData = authResponse.authorizationData?.[0];
@@ -73,7 +76,7 @@ export class EcrRegistryHandler implements RegistryHandler {
         const match = authData.proxyEndpoint.match(/https?:\/\/(\d+)\.dkr\.ecr/);
         if (match?.[1]) this.resolvedAccountId = match[1];
       }
-      return session;
+      return tagMutability ? { ...session, tagMutability } : session;
     } catch (error) {
       if (error instanceof ContainerBuildError) throw error;
       throw ContainerBuildError.ecrAuthFailed(
@@ -105,13 +108,25 @@ export class EcrRegistryHandler implements RegistryHandler {
     }
   }
 
-  private async ensureRepositoryExists(repoName: string): Promise<void> {
+  /**
+   * Ensure the repository exists and return its declared tag mutability. A repository with tag-filter exclusions has
+   * no single answer for an arbitrary tag, so it reports none.
+   */
+  private async ensureRepositoryExists(
+    repoName: string
+  ): Promise<'mutable' | 'immutable' | undefined> {
     try {
-      await this.ecrClient.send(new DescribeRepositoriesCommand({ repositoryNames: [repoName] }));
+      const described = await this.ecrClient.send(
+        new DescribeRepositoriesCommand({ repositoryNames: [repoName] })
+      );
+      return ecrTagMutability(described.repositories?.[0]?.imageTagMutability);
     } catch (error: unknown) {
       if ((error as { name?: string }).name === 'RepositoryNotFoundException') {
         logger.info('Creating ECR repository', { repoName });
-        await this.ecrClient.send(new CreateRepositoryCommand({ repositoryName: repoName }));
+        const created = await this.ecrClient.send(
+          new CreateRepositoryCommand({ repositoryName: repoName })
+        );
+        return ecrTagMutability(created.repository?.imageTagMutability);
       } else {
         throw new ContainerBuildError(
           `ECR repository check failed for "${repoName}": ${error instanceof Error ? error.message : String(error)}`,
@@ -125,4 +140,10 @@ export class EcrRegistryHandler implements RegistryHandler {
       }
     }
   }
+}
+
+function ecrTagMutability(value: string | undefined): 'mutable' | 'immutable' | undefined {
+  if (value === 'IMMUTABLE') return 'immutable';
+  if (value === 'MUTABLE') return 'mutable';
+  return undefined;
 }
