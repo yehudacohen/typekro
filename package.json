@@ -126,6 +126,10 @@
       "import": "./dist/factories/rook/index.js",
       "types": "./dist/factories/rook/index.d.ts"
     },
+    "./rivet": {
+      "import": "./dist/factories/rivet/index.js",
+      "types": "./dist/factories/rivet/index.d.ts"
+    },
     "./webapp": {
       "import": "./dist/factories/webapp/index.js",
       "types": "./dist/factories/webapp/index.d.ts"

@@ -15,6 +15,7 @@
     "external-secrets",
     "karpenter",
     "keda",
+    "rivet",
     "vpa"
   ],
   "docDropFraction": 0.2,

@@ -271,6 +271,14 @@ import {
   makeNatsBootstrap,
   natsBootstrap,
 } from 'typekro/nats';
+
+// Rivet engine control plane
+import {
+  createRivetControlPlaneResources,
+  rivetControlPlane,
+  rivetControlPlaneAdminToken,
+  rivetControlPlaneS3,
+} from 'typekro/rivet';
 ```
 
 ### Scaling & Registry
@@ -377,6 +385,7 @@ import { type } from 'arktype';
 | Messaging & Workflows | [Hatchet](/api/hatchet/) | `typekro/hatchet` |
 | Messaging & Workflows | [Inngest](/api/inngest/) | `typekro/inngest` |
 | Messaging & Workflows | [NATS / JetStream](/api/nats/) | `typekro/nats` |
+| Messaging & Workflows | [Rivet](/api/rivet/) | `typekro/rivet` |
 | Scaling & Registry | [Harbor](/api/harbor/) | `typekro/harbor` |
 | Scaling & Registry | [Karpenter](/api/karpenter/) | `typekro/karpenter` |
 | Scaling & Registry | [KEDA](/api/keda/) | `typekro/keda` |

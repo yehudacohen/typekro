@@ -170,6 +170,7 @@ Overview of simple and full-spec Kubernetes factory functions (Workloads, Networ
 | [Hatchet](./hatchet/) | `typekro/hatchet` | Hatchet durable-workflow platform installation with externalized database and secrets |
 | [Inngest](./inngest/) | `typekro/inngest` | Inngest event-driven workflow engine bootstrap |
 | [NATS / JetStream](./nats/) | `typekro/nats` | NATS and JetStream bootstrap, NACK `Stream`/`Consumer` CRDs, and operator JWT accounts |
+| [Rivet](./rivet/) | `typekro/rivet` | Self-hosted Rivet engine control-plane factories and KRO `ResourceGraphDefinition` graphs |
 
 ### Scaling & Registry
 
