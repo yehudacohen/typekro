@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'bun:test';
-
+import * as advanced from '../../../src/advanced/index.js';
 import {
   createAlwaysReadyEvaluator,
   createConditionBasedReadinessEvaluator,
   createCustomResourceDefinitionReadinessEvaluator,
   createPhaseBasedReadinessEvaluator,
+  jobCompletionReadinessEvaluator,
+  observedReadyConditionReadinessEvaluator,
+  observedResourceReadinessEvaluator,
 } from '../../../src/core/readiness/evaluator-factories.js';
 import {
   getPortableReadinessStrategy,
@@ -366,6 +369,186 @@ describe('Readiness Evaluator Factories', () => {
       const result = evaluator({ status: { phase: 'Terminating' } });
       expect(result.ready).toBe(false);
       expect(result.message).toContain('Terminating');
+    });
+  });
+
+  // ===========================================================================
+  // Built-in configuration-free portable evaluators
+  // ===========================================================================
+
+  describe('observedResourceReadinessEvaluator', () => {
+    it('is exported from typekro/advanced and round-trips through its portable strategy', () => {
+      expect(advanced.observedResourceReadinessEvaluator).toBe(observedResourceReadinessEvaluator);
+      const strategy = getPortableReadinessStrategy(observedResourceReadinessEvaluator);
+      expect(strategy).toEqual({
+        kind: 'registered',
+        id: 'typekro.readiness.observed-resource',
+        revision: '1',
+      });
+      const restored = resolvePortableReadinessStrategy(structuredClone(strategy!));
+      expect(restored?.({ metadata: { uid: 'uid-123' } })).toEqual({
+        ready: true,
+        reason: 'ResourceObserved',
+        message: 'The Kubernetes API has observed the resource.',
+      });
+    });
+
+    it('accepts either metadata.uid or metadata.resourceVersion and rejects missing identity', () => {
+      expect(observedResourceReadinessEvaluator({ metadata: { uid: 'abc' } }).ready).toBe(true);
+      expect(
+        observedResourceReadinessEvaluator({ metadata: { resourceVersion: '42' } }).ready
+      ).toBe(true);
+      expect(observedResourceReadinessEvaluator({ metadata: { uid: '   ' } })).toEqual({
+        ready: false,
+        reason: 'ResourceNotObserved',
+        message: 'The Kubernetes API has not returned an observed resource identity.',
+      });
+      expect(observedResourceReadinessEvaluator(null).ready).toBe(false);
+    });
+  });
+
+  describe('observedReadyConditionReadinessEvaluator', () => {
+    it('is exported from typekro/advanced and round-trips through its portable strategy', () => {
+      expect(advanced.observedReadyConditionReadinessEvaluator).toBe(
+        observedReadyConditionReadinessEvaluator
+      );
+      const strategy = getPortableReadinessStrategy(observedReadyConditionReadinessEvaluator);
+      expect(strategy).toEqual({
+        kind: 'registered',
+        id: 'typekro.readiness.observed-ready-condition',
+        revision: '1',
+      });
+      const restored = resolvePortableReadinessStrategy(structuredClone(strategy!));
+      const sample = {
+        metadata: { generation: 2 },
+        status: {
+          observedGeneration: 2,
+          conditions: [{ type: 'Ready', status: 'True', reason: 'Synced', message: 'Ready now' }],
+        },
+      };
+      expect(restored?.(sample)).toEqual(observedReadyConditionReadinessEvaluator(sample));
+    });
+
+    it('enforces generation freshness across status.observedGeneration and condition.observedGeneration', () => {
+      // Stale status.observedGeneration
+      expect(
+        observedReadyConditionReadinessEvaluator({
+          metadata: { generation: 3 },
+          status: {
+            observedGeneration: 2,
+            conditions: [{ type: 'Ready', status: 'True', reason: 'Synced' }],
+          },
+        })
+      ).toEqual({
+        ready: false,
+        reason: 'ObservedGenerationStale',
+        message: 'Observed generation 2 is behind desired generation 3.',
+      });
+
+      // Missing observedGeneration when metadata.generation is set
+      expect(
+        observedReadyConditionReadinessEvaluator({
+          metadata: { generation: 1 },
+          status: { conditions: [{ type: 'Ready', status: 'True' }] },
+        }).ready
+      ).toBe(false);
+
+      // Fresh condition-level observedGeneration
+      expect(
+        observedReadyConditionReadinessEvaluator({
+          metadata: { generation: 2 },
+          status: {
+            conditions: [
+              { type: 'Ready', status: 'True', observedGeneration: 2, reason: 'Reconciled' },
+            ],
+          },
+        })
+      ).toEqual({
+        ready: true,
+        reason: 'Reconciled',
+        message: 'The controller reported Ready=True.',
+      });
+
+      // Ready=False on current generation
+      expect(
+        observedReadyConditionReadinessEvaluator({
+          metadata: { generation: 2 },
+          status: {
+            observedGeneration: 2,
+            conditions: [
+              { type: 'Ready', status: 'False', reason: 'SyncError', message: 'Upstream down' },
+            ],
+          },
+        })
+      ).toEqual({
+        ready: false,
+        reason: 'SyncError',
+        message: 'Upstream down',
+      });
+
+      // No metadata.generation: falls back to Ready condition alone
+      expect(
+        observedReadyConditionReadinessEvaluator({
+          status: { conditions: [{ type: 'Ready', status: 'True' }] },
+        }).ready
+      ).toBe(true);
+    });
+  });
+
+  describe('jobCompletionReadinessEvaluator', () => {
+    it('is exported from typekro/advanced and round-trips through its portable strategy', () => {
+      expect(advanced.jobCompletionReadinessEvaluator).toBe(jobCompletionReadinessEvaluator);
+      const strategy = getPortableReadinessStrategy(jobCompletionReadinessEvaluator);
+      expect(strategy).toEqual({
+        kind: 'registered',
+        id: 'typekro.readiness.job-completion',
+        revision: '1',
+      });
+      const restored = resolvePortableReadinessStrategy(structuredClone(strategy!));
+      const completeJob = {
+        status: {
+          conditions: [{ type: 'Complete', status: 'True', reason: 'CompletionsReached' }],
+        },
+      };
+      expect(restored?.(completeJob)).toEqual(jobCompletionReadinessEvaluator(completeJob));
+    });
+
+    it('reports Complete=True as ready, Failed=True as terminal, and running otherwise', () => {
+      expect(
+        jobCompletionReadinessEvaluator({
+          status: { conditions: [{ type: 'Complete', status: 'True' }] },
+        })
+      ).toEqual({
+        ready: true,
+        reason: 'Complete',
+        message: 'Job completed successfully.',
+      });
+
+      expect(
+        jobCompletionReadinessEvaluator({
+          status: {
+            conditions: [
+              {
+                type: 'Failed',
+                status: 'True',
+                reason: 'BackoffLimitExceeded',
+                message: 'Job has reached the specified backoff limit',
+              },
+            ],
+          },
+        })
+      ).toEqual({
+        ready: false,
+        reason: 'BackoffLimitExceeded',
+        message: 'Job has reached the specified backoff limit',
+        terminal: true,
+      });
+
+      expect(jobCompletionReadinessEvaluator({ status: {} })).toEqual({
+        ready: false,
+        reason: 'JobRunning',
+        message: 'Job has not reported successful completion.',
+      });
     });
   });
 });

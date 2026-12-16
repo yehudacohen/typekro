@@ -179,6 +179,7 @@ Overview of simple and full-spec Kubernetes factory functions (Workloads, Networ
 | [Harbor](./harbor/) | `typekro/harbor` | Harbor OCI container registry installation, S3 credential projection, and project reconciliation |
 | [Karpenter](./karpenter/) | `typekro/karpenter` | EKS Karpenter controller bootstrap, spot pools, `NodePool`, and `EC2NodeClass` |
 | [KEDA](./keda/) | `typekro/keda` | KEDA event-driven autoscaling (`ScaledObject`, `TriggerAuthentication`, and bootstrap) |
+| [Metrics Server](./metrics-server/) | `typekro/metrics-server` | Kubernetes `metrics-server` bootstrap via Flux with typed placement and InternalIP defaults |
 | [Vertical Pod Autoscaler](./vpa/) | `typekro/vpa` | Kubernetes VPA controller bootstrap, `VerticalPodAutoscaler`, and recommend-only helpers |
 
 ### Observability & Search

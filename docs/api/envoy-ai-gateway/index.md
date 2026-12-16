@@ -197,6 +197,48 @@ upstream known default. The seed never enters TypeKro YAML or singleton state,
 and inline production overrides are rejected. The development profile retains
 the upstream convenience default and must not be used for production traffic.
 
+## EnvoyProxy
+
+`envoyProxy()` creates a `gateway.envoyproxy.io/v1alpha1` `EnvoyProxy` resource
+referenced from a `GatewayClass` (`parametersRef`) to configure data-plane
+Kubernetes placement, Service settings, and structured access logging:
+
+```typescript
+import { envoyProxy } from 'typekro/envoy-ai-gateway';
+
+const proxy = envoyProxy({
+  id: 'edgeProxy',
+  name: 'edge-proxy',
+  namespace: 'envoy-gateway-system',
+  spec: {
+    provider: {
+      type: 'Kubernetes',
+      kubernetes: {
+        envoyService: { type: 'ClusterIP' },
+        envoyDeployment: {
+          replicas: 2,
+          pod: {
+            nodeSelector: { 'node-pool': 'system' },
+            tolerations: [{ key: 'system', operator: 'Exists', effect: 'NoSchedule' }],
+          },
+        },
+      },
+    },
+    telemetry: {
+      accessLog: {
+        settings: [
+          {
+            type: 'Route',
+            format: { type: 'JSON', json: { status: '%RESPONSE_CODE%', durationMs: '%DURATION%' } },
+            sinks: [{ type: 'File', file: { path: '/dev/stdout' } }],
+          },
+        ],
+      },
+    },
+  },
+});
+```
+
 ## Status
 
 Direct and KRO factories expose the same complete status:

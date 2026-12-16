@@ -499,3 +499,155 @@ export interface MCPRouteSpec {
     }[];
   }[];
 }
+
+// =============================================================================
+// EnvoyProxy (gateway.envoyproxy.io/v1alpha1)
+// =============================================================================
+
+/** Pod toleration for Envoy proxy workloads. */
+export interface EnvoyProxyToleration {
+  readonly key?: string;
+  readonly operator?: 'Exists' | 'Equal';
+  readonly value?: string;
+  readonly effect?: 'NoSchedule' | 'PreferNoSchedule' | 'NoExecute';
+  readonly tolerationSeconds?: number;
+}
+
+/** Pod placement and metadata overrides for Envoy proxy workloads. */
+export interface EnvoyProxyPodSpec {
+  readonly annotations?: Readonly<Record<string, string>>;
+  readonly labels?: Readonly<Record<string, string>>;
+  readonly nodeSelector?: Readonly<Record<string, string>>;
+  readonly tolerations?: readonly EnvoyProxyToleration[];
+  readonly affinity?: Readonly<Record<string, unknown>>;
+  readonly topologySpreadConstraints?: readonly Record<string, unknown>[];
+  readonly securityContext?: Readonly<Record<string, unknown>>;
+  readonly priorityClassName?: string;
+  readonly terminationGracePeriodSeconds?: number;
+}
+
+/** Container settings for Envoy proxy workloads. */
+export interface EnvoyProxyContainerSpec {
+  readonly image?: string;
+  readonly imagePullPolicy?: 'Always' | 'IfNotPresent' | 'Never';
+  readonly resources?: {
+    readonly requests?: Readonly<Record<string, string>>;
+    readonly limits?: Readonly<Record<string, string>>;
+  };
+  readonly env?: readonly {
+    readonly name: string;
+    readonly value?: string;
+    readonly valueFrom?: Readonly<Record<string, unknown>>;
+  }[];
+  readonly securityContext?: Readonly<Record<string, unknown>>;
+}
+
+/** Kubernetes Service configuration for Envoy proxy data plane. */
+export interface EnvoyProxyServiceSpec {
+  readonly type?: 'LoadBalancer' | 'ClusterIP' | 'NodePort';
+  readonly name?: string;
+  readonly annotations?: Readonly<Record<string, string>>;
+  readonly labels?: Readonly<Record<string, string>>;
+  readonly externalTrafficPolicy?: 'Cluster' | 'Local';
+  readonly loadBalancerClass?: string;
+  readonly loadBalancerIP?: string;
+  readonly allocateLoadBalancerNodePorts?: boolean;
+  readonly patch?: {
+    readonly type?: 'StrategicMerge' | 'JSONMerge';
+    readonly value: Readonly<Record<string, unknown>>;
+  };
+}
+
+/** Kubernetes Deployment configuration for Envoy proxy data plane. */
+export interface EnvoyProxyDeploymentSpec {
+  readonly name?: string;
+  readonly replicas?: number;
+  readonly strategy?: Readonly<Record<string, unknown>>;
+  readonly pod?: EnvoyProxyPodSpec;
+  readonly container?: EnvoyProxyContainerSpec;
+  readonly patch?: {
+    readonly type?: 'StrategicMerge' | 'JSONMerge';
+    readonly value: Readonly<Record<string, unknown>>;
+  };
+}
+
+/** Kubernetes provider settings on `EnvoyProxy.spec.provider.kubernetes`. */
+export interface EnvoyProxyKubernetesProvider {
+  readonly envoyService?: EnvoyProxyServiceSpec;
+  readonly envoyDeployment?: EnvoyProxyDeploymentSpec;
+  readonly envoyDaemonSet?: {
+    readonly name?: string;
+    readonly pod?: EnvoyProxyPodSpec;
+    readonly container?: EnvoyProxyContainerSpec;
+    readonly patch?: {
+      readonly type?: 'StrategicMerge' | 'JSONMerge';
+      readonly value: Readonly<Record<string, unknown>>;
+    };
+  };
+  readonly envoyHpa?: {
+    readonly minReplicas?: number;
+    readonly maxReplicas?: number;
+    readonly metrics?: readonly Record<string, unknown>[];
+    readonly behavior?: Readonly<Record<string, unknown>>;
+  };
+  readonly envoyPDB?: {
+    readonly minAvailable?: number | string;
+    readonly maxUnavailable?: number | string;
+  };
+  readonly envoyServiceAccount?: {
+    readonly name?: string;
+    readonly annotations?: Readonly<Record<string, string>>;
+    readonly labels?: Readonly<Record<string, string>>;
+  };
+}
+
+/** Access log format for `EnvoyProxy.spec.telemetry.accessLog.settings[].format`. */
+export type EnvoyProxyAccessLogFormat =
+  | { readonly type: 'Text'; readonly text: string }
+  | { readonly type: 'JSON'; readonly json: Readonly<Record<string, string>> };
+
+/** Access log sink for `EnvoyProxy.spec.telemetry.accessLog.settings[].sinks[]`. */
+export type EnvoyProxyAccessLogSink =
+  | { readonly type: 'File'; readonly file: { readonly path: string } }
+  | { readonly type: 'ALS'; readonly als: Readonly<Record<string, unknown>> }
+  | { readonly type: 'OpenTelemetry'; readonly openTelemetry: Readonly<Record<string, unknown>> };
+
+/** Access log setting entry on `EnvoyProxy.spec.telemetry.accessLog.settings[]`. */
+export interface EnvoyProxyAccessLogSetting {
+  readonly type?: 'Route' | 'Listener';
+  readonly matches?: readonly string[];
+  readonly format?: EnvoyProxyAccessLogFormat;
+  readonly sinks: readonly EnvoyProxyAccessLogSink[];
+}
+
+/** Specification of a `gateway.envoyproxy.io/v1alpha1` `EnvoyProxy` resource. */
+export interface EnvoyProxySpec {
+  readonly provider?: {
+    readonly type: 'Kubernetes';
+    readonly kubernetes?: EnvoyProxyKubernetesProvider;
+  };
+  readonly telemetry?: {
+    readonly accessLog?: {
+      readonly disable?: boolean;
+      readonly settings?: readonly EnvoyProxyAccessLogSetting[];
+    };
+    readonly metrics?: Readonly<Record<string, unknown>>;
+    readonly tracing?: Readonly<Record<string, unknown>>;
+  };
+  readonly logging?: {
+    readonly level?: Readonly<Record<string, string>>;
+  };
+  readonly shutdown?: {
+    readonly drainTimeout?: string;
+    readonly minDrainDuration?: string;
+  };
+  readonly mergeGateways?: boolean;
+}
+
+/** Configuration for an `EnvoyProxy` (`gateway.envoyproxy.io/v1alpha1`) resource. */
+export interface EnvoyProxyConfig {
+  readonly name: string;
+  readonly namespace: string;
+  readonly spec: EnvoyProxySpec;
+  readonly id?: string;
+}

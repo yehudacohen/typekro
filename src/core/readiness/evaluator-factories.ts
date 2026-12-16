@@ -16,6 +16,7 @@ import type { PlanValue } from '../planning/types.js';
 import type { ReadinessEvaluator, ResourceStatus } from '../types/kubernetes.js';
 import {
   identifyPortableReadinessEvaluator,
+  registerPortableReadinessEvaluator,
   registerPortableReadinessStrategy,
 } from './portable-strategies.js';
 
@@ -23,6 +24,9 @@ const ALWAYS_READY_STRATEGY = 'typekro.readiness.always';
 const CONDITION_READY_STRATEGY = 'typekro.readiness.condition';
 const PHASE_READY_STRATEGY = 'typekro.readiness.phase';
 const CRD_READY_STRATEGY = 'typekro.readiness.custom-resource-definition';
+const OBSERVED_RESOURCE_STRATEGY = 'typekro.readiness.observed-resource';
+const OBSERVED_READY_CONDITION_STRATEGY = 'typekro.readiness.observed-ready-condition';
+const JOB_COMPLETION_STRATEGY = 'typekro.readiness.job-completion';
 const BUILTIN_READINESS_REVISION = '1';
 
 function literal(value: string): PlanValue {
@@ -401,3 +405,140 @@ registerPortableReadinessStrategy(
 registerPortableReadinessStrategy(CRD_READY_STRATEGY, BUILTIN_READINESS_REVISION, () =>
   createCustomResourceDefinitionReadinessEvaluator()
 );
+
+// =============================================================================
+// Pattern 4: Built-in Configuration-Free Portable Evaluators
+// =============================================================================
+
+interface PortableCondition {
+  readonly type?: unknown;
+  readonly status?: unknown;
+  readonly reason?: unknown;
+  readonly message?: unknown;
+  readonly observedGeneration?: unknown;
+}
+
+interface PortableConditionedResource {
+  readonly metadata?: {
+    readonly generation?: unknown;
+    readonly resourceVersion?: unknown;
+    readonly uid?: unknown;
+  };
+  readonly status?: {
+    readonly observedGeneration?: unknown;
+    readonly conditions?: readonly PortableCondition[];
+  };
+}
+
+function numericValue(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+/**
+ * Portable readiness evaluator that treats a resource as ready once the
+ * Kubernetes API server has assigned it an observed `metadata.uid` or
+ * `metadata.resourceVersion`.
+ */
+export const observedResourceReadinessEvaluator: ReadinessEvaluator<unknown> =
+  registerPortableReadinessEvaluator(
+    OBSERVED_RESOURCE_STRATEGY,
+    BUILTIN_READINESS_REVISION,
+    (liveResource: unknown): ResourceStatus => {
+      const resource = liveResource as PortableConditionedResource | null | undefined;
+      const observed =
+        stringValue(resource?.metadata?.uid) ?? stringValue(resource?.metadata?.resourceVersion);
+      return {
+        ready: observed !== undefined,
+        reason: observed ? 'ResourceObserved' : 'ResourceNotObserved',
+        message: observed
+          ? 'The Kubernetes API has observed the resource.'
+          : 'The Kubernetes API has not returned an observed resource identity.',
+      };
+    }
+  );
+
+/**
+ * Portable readiness evaluator that requires `Ready=True` for the current
+ * `metadata.generation` (checked against `status.observedGeneration` or the
+ * `Ready` condition's `observedGeneration`).
+ */
+export const observedReadyConditionReadinessEvaluator: ReadinessEvaluator<unknown> =
+  registerPortableReadinessEvaluator(
+    OBSERVED_READY_CONDITION_STRATEGY,
+    BUILTIN_READINESS_REVISION,
+    (liveResource: unknown): ResourceStatus => {
+      const resource = liveResource as PortableConditionedResource | null | undefined;
+      const status = resource?.status;
+      const conditions = Array.isArray(status?.conditions) ? status.conditions : [];
+      const ready = conditions.find((condition) => condition.type === 'Ready');
+      const generation = numericValue(resource?.metadata?.generation);
+      const observedGeneration =
+        numericValue(status?.observedGeneration) ?? numericValue(ready?.observedGeneration);
+      const generationCurrent =
+        generation === undefined ||
+        (observedGeneration !== undefined && observedGeneration >= generation);
+      if (!generationCurrent) {
+        return {
+          ready: false,
+          reason: 'ObservedGenerationStale',
+          message: `Observed generation ${observedGeneration ?? 'none'} is behind desired generation ${generation}.`,
+        };
+      }
+      const isReady = ready?.status === 'True';
+      return {
+        ready: isReady,
+        reason: stringValue(ready?.reason) ?? (isReady ? 'Ready' : 'ReadyConditionMissing'),
+        message:
+          stringValue(ready?.message) ??
+          (isReady
+            ? 'The controller reported Ready=True.'
+            : 'The controller has not reported Ready=True.'),
+      };
+    }
+  );
+
+/**
+ * Portable readiness evaluator for Kubernetes Jobs that waits for
+ * `Complete=True` and marks `Failed=True` as terminal.
+ */
+export const jobCompletionReadinessEvaluator: ReadinessEvaluator<unknown> =
+  registerPortableReadinessEvaluator(
+    JOB_COMPLETION_STRATEGY,
+    BUILTIN_READINESS_REVISION,
+    (liveResource: unknown): ResourceStatus => {
+      const resource = liveResource as PortableConditionedResource | null | undefined;
+      const conditions = Array.isArray(resource?.status?.conditions)
+        ? resource.status.conditions
+        : [];
+      const complete = conditions.find(
+        (condition) => condition.type === 'Complete' && condition.status === 'True'
+      );
+      if (complete) {
+        return {
+          ready: true,
+          reason: stringValue(complete.reason) ?? 'Complete',
+          message: stringValue(complete.message) ?? 'Job completed successfully.',
+        };
+      }
+      const failed = conditions.find(
+        (condition) => condition.type === 'Failed' && condition.status === 'True'
+      );
+      if (failed) {
+        return {
+          ready: false,
+          reason: stringValue(failed.reason) ?? 'JobFailed',
+          message: stringValue(failed.message) ?? 'Job reported Failed=True.',
+          terminal: true,
+        };
+      }
+      return {
+        ready: false,
+        reason: 'JobRunning',
+        message: 'Job has not reported successful completion.',
+      };
+    }
+  );

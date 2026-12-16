@@ -1,7 +1,7 @@
 /**
  * External Secrets Operator factories: the controller via the official Helm chart, typed
- * `SecretStore`, `ClusterSecretStore` and `ExternalSecret` resources for AWS Secrets Manager
- * with EKS Pod Identity, and a composition of the controller plus one store.
+ * `SecretStore`, `ClusterSecretStore`, `ExternalSecret`, and `PushSecret` resources, portable
+ * readiness evaluators, and AWS Pod Identity bootstrap compositions.
  */
 export * from './compositions/index.js';
 export * from './constants.js';

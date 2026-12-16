@@ -15,6 +15,7 @@
     "external-secrets",
     "karpenter",
     "keda",
+    "metrics-server",
     "rivet",
     "vpa"
   ],
