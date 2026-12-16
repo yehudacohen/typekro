@@ -45,6 +45,10 @@ export function bindRegistrySession(session: RegistrySession): RegistrySession {
     remote: session.remote,
     environment: Object.freeze(environment),
     ...(session.buildkitConfigPath ? { buildkitConfigPath: session.buildkitConfigPath } : {}),
+    // A handler outside TypeKro may report anything here; only a declared value changes verification.
+    ...(session.tagMutability === 'immutable' || session.tagMutability === 'mutable'
+      ? { tagMutability: session.tagMutability }
+      : {}),
     cleanup: () => session.cleanup(),
   };
 }

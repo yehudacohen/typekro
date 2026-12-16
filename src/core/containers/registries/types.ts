@@ -182,6 +182,11 @@ export interface RegistrySession {
   readonly environment?: Readonly<Record<string, string>>;
   /** Optional BuildKit configuration for custom registry trust. */
   readonly buildkitConfigPath?: string;
+  /**
+   * The target repository's tag mutability, when the registry declares it. An immutable tag that resolves to other
+   * content after a push is a conflict, never registry lag, so verification fails at once instead of waiting.
+   */
+  readonly tagMutability?: 'mutable' | 'immutable';
   /** Remove temporary auth/trust material. Must be safe to call after partial setup. */
   cleanup(): Promise<void>;
 }
