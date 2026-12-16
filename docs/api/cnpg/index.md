@@ -11,7 +11,7 @@ Factory functions for [CloudNativePG](https://cloudnative-pg.io/) Custom Resourc
 
 ```typescript
 // Import specific functions (recommended)
-import { cluster, backup, scheduledBackup, pooler, objectStore } from 'typekro/cnpg';
+import { cluster, database, backup, scheduledBackup, pooler, objectStore } from 'typekro/cnpg';
 
 // Or namespace import
 import * as cnpg from 'typekro/cnpg';
@@ -74,6 +74,7 @@ const pool = pooler({
 | Factory | Kind | Scope | Description |
 |---------|------|-------|-------------|
 | `cluster` | Cluster | Namespace | PostgreSQL cluster (primary + replicas) |
+| `database` | Database | Namespace | Declarative PostgreSQL database, extensions, and schemas |
 | `backup` | Backup | Namespace | On-demand backup |
 | `scheduledBackup` | ScheduledBackup | Namespace | Cron-based automated backups |
 | `pooler` | Pooler | Namespace | PgBouncer connection pooling |
@@ -162,6 +163,31 @@ bootstrap: {
 // Clone from pg_basebackup
 bootstrap: { pg_basebackup: { source: 'source-cluster' } }
 ```
+
+## database()
+
+Creates a declarative CloudNativePG `Database` (`postgresql.cnpg.io/v1`) to manage a PostgreSQL database, its owner role, extensions, and schemas.
+
+```typescript
+const appDb = database({
+  name: 'app-db',
+  namespace: 'databases',
+  spec: {
+    name: 'app',
+    owner: 'app',
+    cluster: { name: 'prod-db' },
+    ensure: 'present',
+    databaseReclaimPolicy: 'retain',
+    extensions: [{ name: 'pg_stat_statements', ensure: 'present' }],
+    schemas: [{ name: 'reporting', ensure: 'present', owner: 'app' }],
+  },
+  id: 'appDatabase',
+});
+```
+
+### Database Readiness
+
+`databaseReadinessEvaluator` reports ready once `status.applied === true` (and `status.observedGeneration >= metadata.generation` when both are present).
 
 ## backup()
 

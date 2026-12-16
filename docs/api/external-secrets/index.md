@@ -23,6 +23,7 @@ import {
   externalSecret,
   externalSecretsAws,
   externalSecretsAwsClusterStore,
+  pushSecret,
   secretStore,
 } from 'typekro/external-secrets';
 ```
@@ -73,6 +74,7 @@ const dbCredentials = externalSecret({
 | `secretStore` | `SecretStore` | Namespace | Typed `external-secrets.io/v1` `SecretStore` (EKS Pod Identity only) |
 | `clusterSecretStore` | `ClusterSecretStore` | Cluster | Typed `external-secrets.io/v1` `ClusterSecretStore` with required namespace conditions |
 | `externalSecret` | `ExternalSecret` | Namespace | Typed `external-secrets.io/v1` `ExternalSecret` |
+| `pushSecret` | `PushSecret` | Namespace | Typed `external-secrets.io/v1alpha1` `PushSecret` |
 | `externalSecretsHelmRepository` | `HelmRepository` | Namespace | Flux repository for `https://charts.external-secrets.io` |
 | `externalSecretsHelmRelease` | `HelmRelease` | Namespace | Flux release for the `external-secrets` chart |
 | `clusterSecretStoreConditions` | Schema helper | — | ArkType schema for composition spec fields passed to `ClusterSecretStore.spec.conditions` |
@@ -80,8 +82,9 @@ const dbCredentials = externalSecret({
 | `assertPodIdentityProvider` | Validator | — | Rejects non-concrete providers, non-AWS providers, or any `auth` block |
 | `mapExternalSecretsConfigToHelmValues` | Helper | — | Merges caller chart values while enforcing reserved controller values |
 | `EXTERNAL_SECRETS_RESERVED_CHART_VALUES` | Constant | — | Reserved chart paths (`installCRDs`, `serviceAccount.create`, `serviceAccount.name`) |
-| `secretStoreReadinessEvaluator`, `clusterSecretStoreReadinessEvaluator`, `externalSecretReadinessEvaluator` | Readiness | — | Portable `Ready` condition evaluators |
+| `secretStoreReadinessEvaluator`, `clusterSecretStoreReadinessEvaluator`, `externalSecretReadinessEvaluator`, `externalSecretSyncedReadinessEvaluator`, `externalSecretSyncAttemptedReadinessEvaluator`, `pushSecretReadinessEvaluator` | Readiness | — | Portable readiness evaluators (`Ready` / current synced generation / first-sync-attempted) |
 | `EXTERNAL_SECRETS_API_VERSION` | Constant | — | `'external-secrets.io/v1'` |
+| `EXTERNAL_SECRETS_PUSH_SECRET_API_VERSION` | Constant | — | `'external-secrets.io/v1alpha1'` |
 | `DEFAULT_EXTERNAL_SECRETS_CHART_VERSION` | Constant | — | `'2.15.0'` |
 | `EXTERNAL_SECRETS_CHART_NAME` | Constant | — | `'external-secrets'` |
 | `DEFAULT_EXTERNAL_SECRETS_REPOSITORY_URL` | Constant | — | `'https://charts.external-secrets.io'` |
@@ -265,6 +268,36 @@ const appSecret = externalSecret({
 });
 ```
 
+## PushSecret
+
+`pushSecret` creates an `external-secrets.io/v1alpha1` `PushSecret` that pushes keys from an
+existing Kubernetes `Secret` into an external `SecretStore` or `ClusterSecretStore`:
+
+```typescript
+import { pushSecret } from 'typekro/external-secrets';
+
+const tlsBackup = pushSecret({
+  name: 'tls-backup',
+  namespace: 'gateway',
+  spec: {
+    refreshInterval: '1h',
+    updatePolicy: 'Replace',
+    deletionPolicy: 'None',
+    secretStoreRefs: [{ kind: 'SecretStore', name: 'aws-secrets' }],
+    selector: { secret: { name: 'wildcard-tls' } },
+    data: [
+      {
+        match: {
+          secretKey: 'tls.crt',
+          remoteRef: { remoteKey: 'certs/wildcard', property: 'tls.crt' },
+        },
+      },
+    ],
+  },
+  id: 'tlsBackup',
+});
+```
+
 ## Lower-Level Helm Factories
 
 For custom controller setups, use `externalSecretsHelmRepository` and `externalSecretsHelmRelease`
@@ -280,11 +313,13 @@ directly:
 
 ## Readiness
 
-| Resource | Ready when |
+| Resource / Evaluator | Ready when |
 | --- | --- |
-| `SecretStore` | `Ready` condition is `True` (controller validated provider access) |
-| `ClusterSecretStore` | `Ready` condition is `True` |
-| `ExternalSecret` | `Ready` condition is `True` (target Kubernetes Secret is synced) |
+| `SecretStore` (`secretStoreReadinessEvaluator`) | `Ready` condition is `True` (controller validated provider access) |
+| `ClusterSecretStore` (`clusterSecretStoreReadinessEvaluator`) | `Ready` condition is `True` |
+| `ExternalSecret` (`externalSecretReadinessEvaluator` / `externalSecretSyncedReadinessEvaluator`) | `Ready` condition is `True` and, when `metadata.generation` is set, `status.syncedResourceVersion` generation is `>= metadata.generation` |
+| `externalSecretSyncAttemptedReadinessEvaluator` | `Ready` condition is `True` or `False` (first sync outcome reported; useful for optional restores where the remote secret may not exist yet) |
+| `PushSecret` (`pushSecretReadinessEvaluator`) | `Ready` condition is `True` (reason `Synced`) |
 
 ## AWS Prerequisites
 

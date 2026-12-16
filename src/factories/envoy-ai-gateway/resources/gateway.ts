@@ -1,6 +1,9 @@
-import { createAlwaysReadyEvaluator } from '../../../core/readiness/evaluator-factories.js';
+import {
+  createAlwaysReadyEvaluator,
+  observedResourceReadinessEvaluator,
+} from '../../../core/readiness/evaluator-factories.js';
 import { registerPortableReadinessEvaluator } from '../../../core/readiness/index.js';
-import type { Enhanced, ResourceStatus } from '../../../core/types/index.js';
+import type { Composable, Enhanced, ResourceStatus } from '../../../core/types/index.js';
 import {
   createGatewayApiPolicyReadinessEvaluator,
   gatewayApiConditionIsCurrent,
@@ -23,6 +26,8 @@ import type {
   BackendTLSPolicySpec,
   BackendTrafficPolicySpec,
   EnvoyBackendSpec,
+  EnvoyProxyConfig,
+  EnvoyProxySpec,
   GatewayClassSpec,
   GatewayConfigSpec,
   GatewayObservedStatus,
@@ -201,6 +206,31 @@ export function envoyBackendTrafficPolicy(
     resourceDefinition('BackendTrafficPolicy', ENVOY_GATEWAY_API_VERSION, config),
     { scope: 'namespaced' }
   ).withReadinessEvaluator(envoyGatewayPolicyReadinessEvaluator);
+}
+
+/**
+ * Create an Envoy Gateway `EnvoyProxy` (`gateway.envoyproxy.io/v1alpha1`)
+ * resource to configure data-plane placement, service exposure, and access logs.
+ */
+export function envoyProxy(
+  config: Composable<EnvoyProxyConfig>
+): Enhanced<EnvoyProxySpec, Record<string, never>> {
+  return createResource(
+    {
+      apiVersion: ENVOY_GATEWAY_API_VERSION,
+      kind: 'EnvoyProxy',
+      metadata: {
+        name: config.name,
+        namespace: config.namespace,
+      },
+      spec: config.spec,
+      ...(config.id ? { id: config.id } : {}),
+    },
+    { scope: 'namespaced' }
+  ).withReadinessEvaluator(observedResourceReadinessEvaluator) as Enhanced<
+    EnvoyProxySpec,
+    Record<string, never>
+  >;
 }
 
 function acceptedResource<TSpec extends object>(

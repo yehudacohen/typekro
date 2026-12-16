@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { type, type Type } from 'arktype';
+import { type Type, type } from 'arktype';
 import yaml from 'js-yaml';
 import {
   isValuesMergeExpression,
@@ -7,6 +7,10 @@ import {
 } from '../../../src/core/aspects/values-merge.js';
 import { TypeKroError } from '../../../src/core/errors.js';
 import { getMetadataField } from '../../../src/core/metadata/index.js';
+import {
+  getPortableReadinessStrategy,
+  resolvePortableReadinessStrategy,
+} from '../../../src/core/readiness/portable-strategies.js';
 import { Cel } from '../../../src/core/references/cel.js';
 import {
   assertPodIdentityProvider,
@@ -16,9 +20,14 @@ import {
   DEFAULT_EXTERNAL_SECRETS_CHART_VERSION,
   DEFAULT_EXTERNAL_SECRETS_REPOSITORY_URL,
   externalSecret,
+  externalSecretReadinessEvaluator,
+  externalSecretSyncAttemptedReadinessEvaluator,
+  externalSecretSyncedReadinessEvaluator,
   externalSecretsHelmRelease,
   externalSecretsHelmRepository,
   mapExternalSecretsConfigToHelmValues,
+  pushSecret,
+  pushSecretReadinessEvaluator,
   type SecretStoreSpec,
   secretStore,
 } from '../../../src/factories/external-secrets/index.js';
@@ -552,6 +561,217 @@ describe('ExternalSecret', () => {
       ready(secret, {
         conditions: [{ type: 'Ready', status: 'False', reason: 'SecretSyncedError' }],
       })
+    ).toBe(false);
+  });
+
+  it('supports refreshPolicy, Orphan/Retain policies, dataFrom, and template options matching the CRD', () => {
+    const restore = externalSecret({
+      name: 'wildcard-tls-restore',
+      namespace: 'gateway',
+      id: 'wildcardRestore',
+      spec: {
+        refreshPolicy: 'CreatedOnce',
+        refreshInterval: '1m',
+        secretStoreRef: { kind: 'SecretStore', name: 'retained-certs' },
+        target: {
+          name: 'wildcard-tls',
+          creationPolicy: 'Orphan',
+          deletionPolicy: 'Retain',
+          template: {
+            type: 'kubernetes.io/tls',
+            engineVersion: 'v2',
+            mergePolicy: 'Replace',
+            metadata: {
+              annotations: { 'cert-manager.io/certificate-name': 'wildcard-tls' },
+            },
+          },
+        },
+        data: [
+          {
+            secretKey: 'tls.crt',
+            remoteRef: {
+              key: 'certs/wildcard',
+              property: 'tls.crt',
+              decodingStrategy: 'None',
+            },
+          },
+        ],
+        dataFrom: [
+          {
+            extract: { key: 'certs/extra', conversionStrategy: 'Default' },
+            rewrite: [{ regexp: { source: '^TLS_(.*)$', target: '$1' } }],
+          },
+        ],
+      },
+    });
+    expect(restore.spec.refreshPolicy).toBe('CreatedOnce');
+    expect(specErrors('externalsecrets.external-secrets.io', restore.spec)).toEqual([]);
+  });
+
+  it('supports AWS SecretStore role, externalID, and secretsManager options matching the CRD', () => {
+    const store = secretStore({
+      name: 'aws-role',
+      namespace: 'app',
+      spec: {
+        provider: {
+          aws: {
+            service: 'SecretsManager',
+            region: 'us-east-1',
+            role: 'arn:aws:iam::123456789012:role/app-reader',
+            externalID: 'ext-id-1',
+            secretsManager: { recoveryWindowInDays: 7 },
+          },
+        },
+      },
+    });
+    expect(specErrors('secretstores.external-secrets.io', store.spec)).toEqual([]);
+  });
+
+  it('checks syncedResourceVersion generation when metadata.generation is present', () => {
+    expect(externalSecretSyncedReadinessEvaluator).toBe(externalSecretReadinessEvaluator);
+
+    const strategy = getPortableReadinessStrategy(externalSecretSyncedReadinessEvaluator);
+    expect(strategy).toEqual({
+      kind: 'registered',
+      id: 'typekro.readiness.external-secrets.external-secret',
+      revision: '1',
+    });
+    const restored = resolvePortableReadinessStrategy(structuredClone(strategy!));
+
+    // Stale syncedResourceVersion generation even though Ready=True
+    const stale = {
+      metadata: { generation: 3 },
+      status: {
+        syncedResourceVersion: '2-abc123',
+        conditions: [{ type: 'Ready', status: 'True', reason: 'SecretSynced' }],
+      },
+    };
+    expect(externalSecretSyncedReadinessEvaluator(stale)).toEqual({
+      ready: false,
+      reason: 'SyncedGenerationStale',
+      message: 'Synced resource version 2-abc123 predates generation 3.',
+    });
+    expect(restored?.(stale)).toEqual(externalSecretSyncedReadinessEvaluator(stale));
+
+    // Missing syncedResourceVersion while generation is set
+    expect(
+      externalSecretSyncedReadinessEvaluator({
+        metadata: { generation: 1 },
+        status: { conditions: [{ type: 'Ready', status: 'True', reason: 'SecretSynced' }] },
+      }).ready
+    ).toBe(false);
+
+    // Current syncedResourceVersion generation + Ready=True
+    const synced = {
+      metadata: { generation: 3 },
+      status: {
+        syncedResourceVersion: '3-def456',
+        conditions: [
+          { type: 'Ready', status: 'True', reason: 'SecretSynced', message: 'Secret was synced' },
+        ],
+      },
+    };
+    expect(externalSecretSyncedReadinessEvaluator(synced)).toEqual({
+      ready: true,
+      reason: 'SecretSynced',
+      message: 'Secret was synced',
+    });
+  });
+
+  it('evaluates externalSecretSyncAttemptedReadinessEvaluator as ready on True or False', () => {
+    const strategy = getPortableReadinessStrategy(externalSecretSyncAttemptedReadinessEvaluator);
+    expect(strategy).toEqual({
+      kind: 'registered',
+      id: 'typekro.readiness.external-secrets.sync-attempted',
+      revision: '1',
+    });
+    const restored = resolvePortableReadinessStrategy(structuredClone(strategy!));
+
+    const notFound = {
+      status: {
+        conditions: [
+          { type: 'Ready', status: 'False', reason: 'SecretSyncedError', message: 'Not found' },
+        ],
+      },
+    };
+    expect(externalSecretSyncAttemptedReadinessEvaluator(notFound)).toEqual({
+      ready: true,
+      reason: 'SecretSyncedError',
+      message: 'Not found',
+    });
+    expect(restored?.(notFound)).toEqual(externalSecretSyncAttemptedReadinessEvaluator(notFound));
+
+    expect(
+      externalSecretSyncAttemptedReadinessEvaluator({
+        status: { conditions: [{ type: 'Ready', status: 'True', reason: 'SecretSynced' }] },
+      }).ready
+    ).toBe(true);
+    expect(
+      externalSecretSyncAttemptedReadinessEvaluator({
+        status: { conditions: [{ type: 'Ready', status: 'Unknown' }] },
+      }).ready
+    ).toBe(false);
+    expect(externalSecretSyncAttemptedReadinessEvaluator({ status: {} })).toEqual({
+      ready: false,
+      reason: 'SyncNotAttempted',
+      message: 'The controller has not yet reported the outcome of its first sync.',
+    });
+  });
+});
+
+describe('PushSecret', () => {
+  it('creates an external-secrets.io/v1alpha1 PushSecret with portable readiness', () => {
+    const pushed = pushSecret({
+      name: 'wildcard-tls-save',
+      namespace: 'gateway',
+      id: 'wildcardSave',
+      spec: {
+        refreshInterval: '1h',
+        updatePolicy: 'Replace',
+        deletionPolicy: 'None',
+        secretStoreRefs: [{ kind: 'SecretStore', name: 'retained-certs' }],
+        selector: { secret: { name: 'wildcard-tls' } },
+        data: [
+          {
+            match: {
+              secretKey: 'tls.crt',
+              remoteRef: { remoteKey: 'certs/wildcard', property: 'tls.crt' },
+            },
+          },
+          {
+            match: {
+              secretKey: 'tls.key',
+              remoteRef: { remoteKey: 'certs/wildcard', property: 'tls.key' },
+            },
+          },
+        ],
+      },
+    });
+
+    expect(pushed.apiVersion).toBe('external-secrets.io/v1alpha1');
+    expect(pushed.kind).toBe('PushSecret');
+    expect(pushed.metadata.name).toBe('wildcard-tls-save');
+    expect(pushed.metadata.namespace).toBe('gateway');
+    expect(pushed.spec.updatePolicy).toBe('Replace');
+    expect(pushed.spec.deletionPolicy).toBe('None');
+    expect(pushed.spec.secretStoreRefs).toHaveLength(1);
+    expect(pushed.spec.data).toHaveLength(2);
+    expect(pushed.readinessEvaluator).toBe(pushSecretReadinessEvaluator);
+
+    const strategy = getPortableReadinessStrategy(pushSecretReadinessEvaluator);
+    expect(strategy).toEqual({
+      kind: 'registered',
+      id: 'typekro.readiness.external-secrets.push-secret',
+      revision: '1',
+    });
+    const restored = resolvePortableReadinessStrategy(structuredClone(strategy!));
+    const synced = {
+      status: { conditions: [{ type: 'Ready', status: 'True', reason: 'Synced' }] },
+    };
+    expect(restored?.(synced)).toEqual(pushSecretReadinessEvaluator(synced));
+    expect(ready(pushed, synced.status)).toBe(true);
+    expect(
+      ready(pushed, { conditions: [{ type: 'Ready', status: 'False', reason: 'Errored' }] })
     ).toBe(false);
   });
 });

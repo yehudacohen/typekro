@@ -161,6 +161,12 @@
       ]
     },
     {
+      "owner": "metrics-server",
+      "paths": [
+        "factories/metrics-server/**"
+      ]
+    },
+    {
       "owner": "nats",
       "paths": [
         "factories/nats/**"

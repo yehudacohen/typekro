@@ -154,6 +154,7 @@ export default withMermaid(
                   { text: 'Harbor', link: '/api/harbor/' },
                   { text: 'Karpenter', link: '/api/karpenter/' },
                   { text: 'KEDA', link: '/api/keda/' },
+                  { text: 'Metrics Server', link: '/api/metrics-server/' },
                   { text: 'Vertical Pod Autoscaler', link: '/api/vpa/' },
                 ],
               },

@@ -132,6 +132,10 @@ export {
 // RESOURCE ID GENERATION
 // =============================================================================
 
+export {
+  generateDeterministicResourceId,
+  generateResourceId,
+} from '../core/resources/id.js';
 export type {
   CanonicalDriftDifference,
   CanonicalDriftKind,
@@ -155,10 +159,6 @@ export {
   registerFactories,
   registerFactory,
 } from '../core/resources/index.js';
-export {
-  generateDeterministicResourceId,
-  generateResourceId,
-} from '../core/resources/id.js';
 
 // =============================================================================
 // READINESS PORTABILITY
@@ -170,6 +170,9 @@ export {
   getRuntimeReadinessClassification,
   identifyPortableReadinessEvaluator,
   identifyRuntimeReadinessEvaluator,
+  jobCompletionReadinessEvaluator,
+  observedReadyConditionReadinessEvaluator,
+  observedResourceReadinessEvaluator,
   registerPortableReadinessEvaluator,
   registerPortableReadinessStrategy,
   resolvePortableReadinessStrategy,

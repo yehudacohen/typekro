@@ -297,6 +297,13 @@ import { ec2NodeClass, karpenterBootstrap, nodePool } from 'typekro/karpenter';
 // KEDA event-driven autoscaling
 import { kedaBootstrap, scaledObject, triggerAuthentication } from 'typekro/keda';
 
+// Kubernetes metrics-server
+import {
+  metricsServerBootstrap,
+  metricsServerHelmRelease,
+  metricsServerHelmRepository,
+} from 'typekro/metrics-server';
+
 // Vertical Pod Autoscaler
 import { verticalPodAutoscaler, vpaBootstrap, vpaRecommendOnly } from 'typekro/vpa';
 ```
@@ -389,6 +396,7 @@ import { type } from 'arktype';
 | Scaling & Registry | [Harbor](/api/harbor/) | `typekro/harbor` |
 | Scaling & Registry | [Karpenter](/api/karpenter/) | `typekro/karpenter` |
 | Scaling & Registry | [KEDA](/api/keda/) | `typekro/keda` |
+| Scaling & Registry | [Metrics Server](/api/metrics-server/) | `typekro/metrics-server` |
 | Scaling & Registry | [Vertical Pod Autoscaler](/api/vpa/) | `typekro/vpa` |
 | Observability & Search | [ClickStack (HyperDX)](/api/clickstack/) | `typekro/clickstack` |
 | Observability & Search | [SearXNG](/api/searxng/) | `typekro/searxng` |

@@ -34,8 +34,17 @@ export interface AwsPodIdentityProvider {
   region: string;
   /** Optional role to assume (`sts:AssumeRole`) after the Pod Identity credentials. */
   role?: string;
+  /** External ID passed to `sts:AssumeRole` when assuming `role`. */
+  externalID?: string;
+  /** Additional roles chained after `role`. */
+  additionalRoles?: string[];
   /** Prefix added to every remote key. */
   prefix?: string;
+  /** AWS Secrets Manager specific options. */
+  secretsManager?: {
+    forceDeleteSecret?: boolean;
+    recoveryWindowInDays?: number;
+  };
 }
 
 export interface SecretStoreSpec {
@@ -85,8 +94,39 @@ export interface ClusterSecretStoreConfig extends Omit<SecretStoreConfig, 'names
 // EXTERNAL SECRET
 // =============================================================================
 
+/** Shared template shape for `ExternalSecret.spec.target.template` and `PushSecret.spec.template`. */
+export interface ExternalSecretTemplate {
+  type?: string;
+  engineVersion?: 'v2';
+  mergePolicy?: 'Replace' | 'Merge';
+  metadata?: { labels?: Record<string, string>; annotations?: Record<string, string> };
+  data?: Record<string, string>;
+  templateFrom?: Array<{
+    configMap?: {
+      name: string;
+      items: Array<{ key: string; templateAs?: 'Values' | 'KeysAndValues' }>;
+    };
+    secret?: {
+      name: string;
+      items: Array<{ key: string; templateAs?: 'Values' | 'KeysAndValues' }>;
+    };
+    literal?: string;
+    target?: 'Data' | 'Annotations' | 'Labels';
+  }>;
+}
+
+/** Optional per-entry source override on `ExternalSecret` `data` / `dataFrom`. */
+export interface ExternalSecretSourceRef {
+  storeRef?: { name: string; kind?: 'SecretStore' | 'ClusterSecretStore' };
+  generatorRef?: { apiVersion?: string; kind: string; name: string };
+}
+
 export interface ExternalSecretSpec {
-  secretStoreRef: { name: string; kind?: 'SecretStore' | 'ClusterSecretStore' };
+  secretStoreRef?: { name: string; kind?: 'SecretStore' | 'ClusterSecretStore' };
+  /**
+   * How ESO refreshes the target Secret: `'CreatedOnce'`, `'Periodic'`, or `'OnChange'`.
+   */
+  refreshPolicy?: 'CreatedOnce' | 'Periodic' | 'OnChange';
   /** For example `'1h'`; `'0'` disables periodic refresh. */
   refreshInterval?: string;
   target?: {
@@ -94,17 +134,50 @@ export interface ExternalSecretSpec {
     creationPolicy?: 'Owner' | 'Orphan' | 'Merge' | 'None';
     deletionPolicy?: 'Delete' | 'Merge' | 'Retain';
     immutable?: boolean;
-    template?: {
-      type?: string;
-      metadata?: { labels?: Record<string, string>; annotations?: Record<string, string> };
-      data?: Record<string, string>;
-    };
+    template?: ExternalSecretTemplate;
   };
   data?: Array<{
     secretKey: string;
-    remoteRef: { key: string; property?: string; version?: string };
+    remoteRef: {
+      key: string;
+      property?: string;
+      version?: string;
+      conversionStrategy?: 'Default' | 'Unicode';
+      decodingStrategy?: 'Auto' | 'Base64' | 'Base64URL' | 'None';
+      metadataPolicy?: 'None' | 'Fetch';
+      nullBytePolicy?: 'Ignore' | 'Fail';
+    };
+    sourceRef?: ExternalSecretSourceRef;
   }>;
-  dataFrom?: Array<{ extract?: { key: string; property?: string; version?: string } }>;
+  dataFrom?: Array<{
+    extract?: {
+      key: string;
+      property?: string;
+      version?: string;
+      conversionStrategy?: 'Default' | 'Unicode';
+      decodingStrategy?: 'Auto' | 'Base64' | 'Base64URL' | 'None';
+      metadataPolicy?: 'None' | 'Fetch';
+      nullBytePolicy?: 'Ignore' | 'Fail';
+    };
+    find?: {
+      path?: string;
+      name?: { regexp?: string };
+      tags?: Record<string, string>;
+      conversionStrategy?: 'Default' | 'Unicode';
+      decodingStrategy?: 'Auto' | 'Base64' | 'Base64URL' | 'None';
+    };
+    rewrite?: Array<{
+      regexp?: { source: string; target: string };
+      transform?: { template: string };
+      merge?: {
+        into?: string;
+        conflictPolicy?: 'Error' | 'Ignore';
+        priority?: string[];
+        priorityPolicy?: 'Strict' | 'IgnoreNotFound';
+      };
+    }>;
+    sourceRef?: ExternalSecretSourceRef;
+  }>;
 }
 
 export interface ExternalSecretStatus {
@@ -118,6 +191,82 @@ export interface ExternalSecretConfig {
   name: string;
   namespace?: string;
   spec: ExternalSecretSpec;
+  id?: string;
+}
+
+// =============================================================================
+// PUSH SECRET
+// =============================================================================
+
+/** Target secret store reference for a `PushSecret`. */
+export interface PushSecretStoreRef {
+  name?: string;
+  kind?: 'SecretStore' | 'ClusterSecretStore';
+  labelSelector?: {
+    matchLabels?: Record<string, string>;
+    matchExpressions?: Array<{ key: string; operator: string; values?: string[] }>;
+  };
+}
+
+/** Source selector for a `PushSecret` (either a Kubernetes `Secret` or an ESO generator). */
+export interface PushSecretSelector {
+  secret?: {
+    name?: string;
+    selector?: {
+      matchLabels?: Record<string, string>;
+      matchExpressions?: Array<{ key: string; operator: string; values?: string[] }>;
+    };
+  };
+  generatorRef?: {
+    apiVersion?: string;
+    kind: string;
+    name: string;
+  };
+}
+
+/** Key mapping between a Kubernetes `Secret` and a remote provider secret. */
+export interface PushSecretDataMatch {
+  secretKey?: string;
+  remoteRef: {
+    remoteKey: string;
+    property?: string;
+  };
+}
+
+/** Single data rule in `PushSecret.spec.data`. */
+export interface PushSecretData {
+  conversionStrategy?: 'None' | 'ReverseUnicode';
+  match: PushSecretDataMatch;
+  metadata?: Record<string, unknown>;
+}
+
+/** Specification of an `external-secrets.io/v1alpha1` `PushSecret`. */
+export interface PushSecretSpec {
+  secretStoreRefs: PushSecretStoreRef[];
+  selector: PushSecretSelector;
+  data?: PushSecretData[];
+  /** Sync interval duration string (for example `'1h'`). */
+  refreshInterval?: string;
+  /** Whether to overwrite an existing remote secret (`'Replace'`) or preserve it (`'IfNotExists'`). */
+  updatePolicy?: 'Replace' | 'IfNotExists';
+  /** Whether deleting the `PushSecret` deletes the remote secret (`'Delete'`) or leaves it (`'None'`). */
+  deletionPolicy?: 'Delete' | 'None';
+  template?: ExternalSecretTemplate;
+}
+
+/** Observed status of a `PushSecret`. */
+export interface PushSecretStatus {
+  conditions?: ExternalSecretsCondition[];
+  refreshTime?: string;
+  syncedResourceVersion?: string;
+  syncedPushSecrets?: Record<string, Record<string, unknown>>;
+}
+
+/** Configuration for a `PushSecret` resource. */
+export interface PushSecretConfig {
+  name: string;
+  namespace?: string;
+  spec: PushSecretSpec;
   id?: string;
 }
 

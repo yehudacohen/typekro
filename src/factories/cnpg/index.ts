@@ -6,6 +6,7 @@
  *
  * ## Resources
  * - `cluster()` — PostgreSQL cluster (primary + replicas)
+ * - `database()` — Declarative PostgreSQL database (`postgresql.cnpg.io/v1` `Database`)
  * - `backup()` — On-demand backup
  * - `scheduledBackup()` — Cron-based automated backups
  * - `pooler()` — PgBouncer connection pooling

@@ -12,6 +12,9 @@ export {
   createConditionBasedReadinessEvaluator,
   createCustomResourceDefinitionReadinessEvaluator,
   createPhaseBasedReadinessEvaluator,
+  jobCompletionReadinessEvaluator,
+  observedReadyConditionReadinessEvaluator,
+  observedResourceReadinessEvaluator,
 } from './evaluator-factories.js';
 export {
   getPortableReadinessStrategy,

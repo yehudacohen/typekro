@@ -617,6 +617,106 @@ export interface PoolerStatus {
 }
 
 // ============================================================================
+// Database Resource
+// ============================================================================
+
+/** Declarative PostgreSQL extension managed by a CNPG `Database`. */
+export interface DatabaseExtensionSpec {
+  /** Extension name (for example `'pg_stat_statements'`, `'uuid-ossp'`). */
+  name: string;
+  /** Whether the extension should be present or absent. @default 'present' */
+  ensure?: 'present' | 'absent';
+  /** Target extension version. */
+  version?: string;
+  /** Schema in which to install the extension. */
+  schema?: string;
+  /** Extension comment. */
+  comment?: string;
+}
+
+/** Declarative PostgreSQL schema managed by a CNPG `Database`. */
+export interface DatabaseSchemaSpec {
+  /** Schema name. */
+  name: string;
+  /** Whether the schema should be present or absent. @default 'present' */
+  ensure?: 'present' | 'absent';
+  /** Role owning the schema. */
+  owner?: string;
+}
+
+/**
+ * Specification for a CloudNativePG `Database` (`postgresql.cnpg.io/v1`).
+ *
+ * @see https://cloudnative-pg.io/documentation/current/declarative_database_management/
+ */
+export interface DatabaseSpec {
+  /** Name of the database inside PostgreSQL. */
+  name: string;
+  /** PostgreSQL role that owns the database. */
+  owner: string;
+  /** Target CloudNativePG `Cluster` in the same namespace. */
+  cluster: LocalObjectReference;
+  /** Whether the database should be present or absent. @default 'present' */
+  ensure?: 'present' | 'absent';
+  /** Reclaim policy when the `Database` resource is deleted. @default 'retain' */
+  databaseReclaimPolicy?: 'retain' | 'delete';
+  /** Character set encoding (immutable after creation). */
+  encoding?: string;
+  /** Default locale (immutable after creation). */
+  locale?: string;
+  /** Locale provider (immutable after creation). */
+  localeProvider?: string;
+  /** `LC_CTYPE` setting (immutable after creation). */
+  localeCType?: string;
+  /** `LC_COLLATE` setting (immutable after creation). */
+  localeCollate?: string;
+  /** ICU locale (immutable after creation). */
+  icuLocale?: string;
+  /** ICU collation rules (immutable after creation). */
+  icuRules?: string;
+  /** Builtin locale (immutable after creation). */
+  builtinLocale?: string;
+  /** Collation version (immutable after creation). */
+  collationVersion?: string;
+  /** Mark the database as a template database. */
+  isTemplate?: boolean;
+  /** Template database to clone from on creation. */
+  template?: string;
+  /** Default tablespace name. */
+  tablespace?: string;
+  /** Whether connections to the database are allowed. */
+  allowConnections?: boolean;
+  /** Maximum concurrent connections (`-1` for unlimited). */
+  connectionLimit?: number;
+  /** Declarative PostgreSQL extensions to manage in this database. */
+  extensions?: DatabaseExtensionSpec[];
+  /** Declarative PostgreSQL schemas to manage in this database. */
+  schemas?: DatabaseSchemaSpec[];
+}
+
+/** Configuration for a CloudNativePG `Database` resource. */
+export interface DatabaseConfig {
+  /** Kubernetes resource name. */
+  name: string;
+  /** Target namespace. */
+  namespace?: string;
+  /** Database specification. */
+  spec: DatabaseSpec;
+  /** Resource ID for composition references. */
+  id?: string;
+}
+
+/** Observed status of a CloudNativePG `Database` resource. */
+export interface DatabaseStatus {
+  /** True once the operator has reconciled the database specification. */
+  applied?: boolean;
+  /** Diagnostic message from the last reconciliation attempt. */
+  message?: string;
+  /** Latest `metadata.generation` reconciled by the operator. */
+  observedGeneration?: number;
+}
+
+// ============================================================================
 // Helm Integration Types
 // ============================================================================
 
