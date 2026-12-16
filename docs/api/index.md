@@ -1,6 +1,6 @@
 # API Reference
 
-Complete reference for TypeKro APIs, functions, and types.
+Complete reference for TypeKro APIs, functions, ecosystems, and types.
 
 ## Core Composition APIs
 
@@ -50,7 +50,7 @@ const webApp = toResourceGraph(
 
 See the [Choosing Your API](./kubernetes-composition.md#choosing-your-api) section for a comparison and decision tree.
 
-## Expression APIs
+## Expression & Customization APIs
 
 ### [CEL Expressions](./cel.md)
 
@@ -81,10 +81,10 @@ YamlFile('./manifests/crds.yaml')
 HelmChart('nginx', 'https://charts.bitnami.com/bitnami', 'nginx')
 
 // Full HelmRelease configuration
-helmRelease({ 
+helmRelease({
   id: 'nginx',
-  name: 'nginx', 
-  chart: { repository: 'https://charts.bitnami.com/bitnami', name: 'nginx' } 
+  name: 'nginx',
+  chart: { repository: 'https://charts.bitnami.com/bitnami', name: 'nginx' }
 })
 ```
 
@@ -103,43 +103,95 @@ const aspects = [
 app.factory('direct', { namespace: 'dev', aspects });
 ```
 
-## Type System
+### [Container Build](./containers/)
+
+Build and push OCI container images alongside Kubernetes compositions (`typekro/containers`).
+
+## Type System & Factory Functions
 
 ### [Core Types](./types.md)
 
 Essential TypeScript types: `Enhanced`, `RefOrValue`, `KubernetesRef`, `CelExpression`.
 
-## Factory Functions
-
 ### [Factory Functions](/api/factories/)
 
-All factory functions: Deployment, Service, ConfigMap, etc.
+Overview of simple and full-spec Kubernetes factory functions (Workloads, Networking, Config, Storage, RBAC, YAML).
 
-### [Kubernetes](/api/kubernetes/)
+## Ecosystems
 
-Native Kubernetes resources: Deployment, Service, ConfigMap, Secret, etc.
+### Core & Compositions
 
-### [Cilium](./cilium/)
+| Ecosystem | Import | Description |
+| --- | --- | --- |
+| [Agent Substrate](./agent-substrate/) | `typekro/agent-substrate` | Pinned Agent Substrate v1.0.0 control plane and gVisor WorkerPools |
+| [Flux](./flux/) | `typekro/flux` | GitOps: `gitRepository`, `kustomization`, Flux install releases, and HelmRelease policies |
+| [Kro](./kro/) | `typekro/kro` | `ResourceGraphDefinition`, `kroCustomResource`, and [Kro Runtime Bootstrap](./kro/compositions/runtime.md) |
+| [Kubernetes](./kubernetes/) | `typekro/kubernetes` / `typekro/simple` | Native Kubernetes resources: Deployment, Service, ConfigMap, Secret, RBAC, Storage |
+| [Web App Compositions](./webapp/) | `typekro/webapp` | Full-stack web application compositions wiring PostgreSQL, Valkey, and Inngest |
 
-Cilium network policies. Import: `import * as cilium from 'typekro/cilium'`
+### Networking, Gateways & DNS
 
-### [Cert-Manager](./cert-manager/)
+| Ecosystem | Import | Description |
+| --- | --- | --- |
+| [APISIX](./apisix/) | `typekro/apisix` | Apache APISIX gateway bootstrap via Flux Helm |
+| [AWS Load Balancer Controller](./aws-load-balancer-controller/) | `typekro/aws-load-balancer-controller` | EKS ALB/NLB controller bootstrap, `TargetGroupBinding`, and `IngressClassParams` |
+| [Caddy](./caddy/) | `typekro/caddy` | Config-driven Caddy reverse proxy with built-in `tls internal` CA support |
+| [Cilium](./cilium/) | `typekro/cilium` | Cilium network policies (`CiliumNetworkPolicy`, `CiliumClusterwideNetworkPolicy`) and bootstrap |
+| [Envoy AI Gateway](./envoy-ai-gateway/) | `typekro/envoy-ai-gateway` | Envoy Gateway and Envoy AI Gateway platform installation and logical model routing |
+| [External-DNS](./external-dns/) | `typekro/external-dns` | External-DNS Helm bootstrap and `DNSEndpoint` resource factories |
+| [Gateway API](./gateway-api/) | `typekro/gateway-api` | Vendor-neutral `GatewayClass`, `Gateway`, `HTTPRoute`, `GRPCRoute`, `ReferenceGrant`, and `BackendTLSPolicy` |
+| [Traefik](./traefik/) | `typekro/traefik` | Traefik v3 edge proxy bootstrap, middleware CRDs, and Gateway API integration |
 
-Certificate management. Import: `import * as certManager from 'typekro/cert-manager'`
+### Security, Identity & Secrets
 
-### [Flux](./flux/)
+| Ecosystem | Import | Description |
+| --- | --- | --- |
+| [Cert-Manager](./cert-manager/) | `typekro/cert-manager` | Automated TLS certificate management (`Certificate`, `Issuer`, `ClusterIssuer`, and bootstrap) |
+| [CrowdSec](./crowdsec/) | `typekro/crowdsec` | CrowdSec security engine bootstrap, bouncers, and AppSec WAF integration |
+| [External Secrets](./external-secrets/) | `typekro/external-secrets` | External Secrets Operator controller, `SecretStore`, `ClusterSecretStore`, and `ExternalSecret` (AWS Pod Identity) |
+| [Ory](./ory/) | `typekro/ory` | Ory identity stack (Kratos, Hydra, Keto, Oathkeeper) via Flux Helm |
+| [Pebble](./pebble/) | `typekro/pebble` | Pebble ACME test server for local and CI certificate testing |
 
-GitOps: HelmRelease, HelmRepository. Import: `import { helmRelease } from 'typekro'`
+### Databases, Caches & Storage
 
-### [Kro](./kro/)
+| Ecosystem | Import | Description |
+| --- | --- | --- |
+| [ClickHouse](./clickhouse/) | `typekro/clickhouse` | Altinity ClickHouse operator and cluster compositions (plus [ClickHouse Schema (Alchemy)](./alchemy/clickhouse-schema.md)) |
+| [CloudNativePG](./cnpg/) | `typekro/cnpg` | CloudNativePG PostgreSQL operator, `Cluster`, `Pooler`, and `Backup` factories |
+| [OpenSearch](./opensearch/) | `typekro/opensearch` | OpenSearch operator bootstrap and cluster compositions |
+| [Rook/Ceph Object Storage](./rook/) | `typekro/rook` | Rook-Ceph operator, `CephObjectStore`, storage classes, and object bucket claims |
+| [Valkey](./valkey/) | `typekro/valkey` | Hyperspike Valkey operator and cluster factories |
 
-ResourceGraphDefinition and TypeKro runtime bootstrap.
+### Messaging & Workflows
+
+| Ecosystem | Import | Description |
+| --- | --- | --- |
+| [Dagster OSS](./dagster/) | `typekro/dagster` | Dagster data orchestration platform bootstrap via Flux Helm |
+| [Hatchet](./hatchet/) | `typekro/hatchet` | Hatchet durable-workflow platform installation with externalized database and secrets |
+| [Inngest](./inngest/) | `typekro/inngest` | Inngest event-driven workflow engine bootstrap |
+| [NATS / JetStream](./nats/) | `typekro/nats` | NATS and JetStream bootstrap, NACK `Stream`/`Consumer` CRDs, and operator JWT accounts |
+
+### Scaling & Registry
+
+| Ecosystem | Import | Description |
+| --- | --- | --- |
+| [Harbor](./harbor/) | `typekro/harbor` | Harbor OCI container registry installation, S3 credential projection, and project reconciliation |
+| [Karpenter](./karpenter/) | `typekro/karpenter` | EKS Karpenter controller bootstrap, spot pools, `NodePool`, and `EC2NodeClass` |
+| [KEDA](./keda/) | `typekro/keda` | KEDA event-driven autoscaling (`ScaledObject`, `TriggerAuthentication`, and bootstrap) |
+| [Vertical Pod Autoscaler](./vpa/) | `typekro/vpa` | Kubernetes VPA controller bootstrap, `VerticalPodAutoscaler`, and recommend-only helpers |
+
+### Observability & Search
+
+| Ecosystem | Import | Description |
+| --- | --- | --- |
+| [ClickStack (HyperDX)](./clickstack/) | `typekro/clickstack` | ClickStack / HyperDX observability stack and Kubernetes OpenTelemetry collection |
+| [SearXNG](./searxng/) | `typekro/searxng` | SearXNG metasearch engine composition and bootstrap |
 
 ## Quick Reference
 
 ### Import Patterns
 
-See [Import Patterns](./imports.md) for complete import documentation.
+See [Import Patterns](./imports.md) for complete import documentation across all exported subpaths.
 
 ```typescript
 // Core APIs
@@ -149,7 +201,7 @@ import { kubernetesComposition, Cel, externalRef } from 'typekro';
 import { Deployment, Service, ConfigMap } from 'typekro/simple';
 
 // Helm integration
-import { helmRelease, helmRepository } from 'typekro';
+import { helmRelease, helmRepository } from 'typekro/helm';
 
 // Cross-cutting resource customization
 import { withLabels, withEnvVars } from 'typekro/aspects';
@@ -188,6 +240,7 @@ return {
 ## Next Steps
 
 - [Getting Started](/guide/getting-started) - 5-minute quick start
+- [Import Patterns](./imports.md) - Every TypeKro import path in one place
 - [kubernetesComposition](./kubernetes-composition.md) - Primary composition API
 - [Aspects](./aspects.md) - Cross-cutting resource customization
-- [Factory Functions](./factories/) - All factory functions
+- [Factory Functions](./factories/) - All Kubernetes factory functions
