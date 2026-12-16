@@ -458,9 +458,10 @@ describe('BunCompatibleHttpLibrary premature close', () => {
       expect(response.httpStatusCode).toBe(200);
       expect((await response.getBodyAsAny()).kind).toBe('Namespace');
 
-      // The timer was armed, and it was disarmed — a leaked one would keep a CLI process alive for
-      // its full budget after the work is done.
-      expect(armed.size).toBe(1);
+      // Every timer armed with the request's budget was disarmed — a leaked one would keep a CLI
+      // process alive for its full budget after the work is done. Bun 1.4's node:http implements
+      // `req.setTimeout` with a global timer of the same delay, so the count is not fixed at one.
+      expect(armed.size).toBeGreaterThanOrEqual(1);
       for (const handle of armed) expect(cleared.has(handle)).toBe(true);
     } finally {
       globalThis.setTimeout = realSetTimeout;
