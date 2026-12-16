@@ -144,6 +144,7 @@ export default withMermaid(
                   { text: 'Hatchet', link: '/api/hatchet/' },
                   { text: 'Inngest', link: '/api/inngest/' },
                   { text: 'NATS / JetStream', link: '/api/nats/' },
+                  { text: 'Rivet', link: '/api/rivet/' },
                 ],
               },
               {

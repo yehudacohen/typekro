@@ -185,6 +185,12 @@
       ]
     },
     {
+      "owner": "rivet",
+      "paths": [
+        "factories/rivet/**"
+      ]
+    },
+    {
       "owner": "rook",
       "paths": [
         "factories/rook/**"
