@@ -99,7 +99,7 @@ export interface RivetControlPlaneOptions {
   readonly missingWorkerMs?: number;
   /** Explicit log-shard disk budget in bytes for file-system object storage. */
   readonly logShardMaxDiskBytes?: number;
-  /** Explicit cold-store disk cache budget in bytes. Defaults to PVC-derived budget (`25%` up to `4GiB` on S3). */
+  /** Explicit cold-store disk cache budget in bytes. Defaults to PVC-derived budget (`60%` up to `12GiB` on S3). */
   readonly coldStoreDiskCacheBytes?: number;
   /** Kubernetes Secret holding the engine admin token. Defaults to `${name}-token`. */
   readonly tokenSecretName?: string;

@@ -80,7 +80,7 @@ await factory.deploy({
 | --- | --- |
 | `createRivetControlPlaneResources(options)` | Composable direct-mode factory producing API/peer Services, NetworkPolicy, StatefulSet, optional ServiceAccount and PDB, and namespace/pool bootstrap Job |
 | `rivetStorageDiskBudgets(diskSize)` | Computes bounded per-replica log-shard and cold-store cache byte budgets from a Kubernetes storage quantity |
-| `rivetS3ColdStoreDiskCacheBytes(diskSize)` | Computes bounded SlateDB cold-store local disk cache bytes for S3-backed replicas (`25%` of PVC clamped to `256 MiB..4 GiB`) |
+| `rivetS3ColdStoreDiskCacheBytes(diskSize)` | Computes bounded SlateDB cold-store local disk cache bytes for S3-backed replicas (`60%` of PVC clamped to `256 MiB..12 GiB`) |
 | `RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS` | Default missing-worker grace period (`600000 ms` / 10m) before tablet rebalancing evicts an unreachable worker |
 | `rivetControlPlane` | Single-node file-system KRO `ResourceGraphDefinition` (`RivetControlPlane`) |
 | `rivetControlPlaneS3` | S3 workload-identity KRO `ResourceGraphDefinition` (`RivetControlPlaneS3`) |

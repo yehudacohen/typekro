@@ -130,7 +130,7 @@ function assertDnsLabel(value: string, field: string, resourceName: string): str
 
 /**
  * Derives a bounded SlateDB cold-store local disk cache budget for S3-backed
- * replicas from the PVC size (`25%` of PVC capacity, clamped to `256 MiB..4 GiB`).
+ * replicas from the PVC size (`60%` of PVC capacity, clamped to `256 MiB..12 GiB`).
  */
 export function rivetS3ColdStoreDiskCacheBytes(diskSize: string): number {
   const match = /^(\d+)(Mi|Gi|Ti)$/u.exec(diskSize.trim());
@@ -138,7 +138,7 @@ export function rivetS3ColdStoreDiskCacheBytes(diskSize: string): number {
   const amount = Number(match[1]);
   const unit = match[2];
   const bytes = amount * (unit === 'Ti' ? TIB : unit === 'Gi' ? GIB : MIB);
-  return Math.min(4 * GIB, Math.max(256 * MIB, Math.floor(bytes * 0.25)));
+  return Math.min(12 * GIB, Math.max(256 * MIB, Math.floor(bytes * 0.6)));
 }
 
 /**

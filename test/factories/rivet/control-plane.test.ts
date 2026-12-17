@@ -43,11 +43,11 @@ describe('typekro/rivet control plane', () => {
   it('scales and clamps S3 cold-store local disk cache budgets from PVC size', () => {
     const MIB = 1024 * 1024;
     const GIB = 1024 * MIB;
-    expect(rivetS3ColdStoreDiskCacheBytes('512Mi')).toBe(256 * MIB);
-    expect(rivetS3ColdStoreDiskCacheBytes('5Gi')).toBe(Math.floor(5 * GIB * 0.25));
-    expect(rivetS3ColdStoreDiskCacheBytes('10Gi')).toBe(Math.floor(10 * GIB * 0.25));
-    expect(rivetS3ColdStoreDiskCacheBytes('20Gi')).toBe(4 * GIB);
-    expect(rivetS3ColdStoreDiskCacheBytes('50Gi')).toBe(4 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('256Mi')).toBe(256 * MIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('5Gi')).toBe(3 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('10Gi')).toBe(6 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('20Gi')).toBe(12 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('50Gi')).toBe(12 * GIB);
     expect(rivetS3ColdStoreDiskCacheBytes('unparseable')).toBe(
       RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES
     );
@@ -374,10 +374,14 @@ describe('typekro/rivet control plane', () => {
         { name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS', value: '600000' },
         {
           name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
-          value: String(4 * 1024 * 1024 * 1024),
+          value: String(12 * 1024 * 1024 * 1024),
         },
-        { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '180000' },
+        { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '600000' },
+        { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '600000' },
         { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '24' },
+        { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_FLUSH', value: 'true' },
+        { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_COMPACTION', value: 'true' },
+        { name: 'RIVET__STORAGE__MANIFEST_REFRESH_MS', value: '60000' },
         ...RIVET_S3_COLD_STORE_DEFAULTS,
       ])
     );
@@ -572,6 +576,7 @@ describe('typekro/rivet control plane', () => {
     expect(s3Yaml).toContain('RIVET__OBJECT_STORAGE__PRIMARY__S3__REGION');
     expect(s3Yaml).toContain('RIVET__OBJECT_STORAGE__PRIMARY__S3__PREFIX');
     expect(s3Yaml).toContain('RIVET__STORAGE__BALANCING__MISSING_WORKER_MS');
+    expect(s3Yaml).not.toContain("name: RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_COMPACTION\n                    value: 'false'");
     for (const entry of RIVET_S3_COLD_STORE_DEFAULTS) {
       expect(s3Yaml).toContain(entry.name);
     }

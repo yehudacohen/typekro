@@ -63,6 +63,7 @@ function createRivetControlPlaneRgdResources(
     readonly handle: ReturnType<typeof serviceAccount>;
   }
 ) {
+  const isS3 = engineServiceAccount !== undefined;
   const labels = {
     'app.kubernetes.io/name': spec.name,
     'app.kubernetes.io/part-of': 'rivet',
@@ -135,10 +136,12 @@ function createRivetControlPlaneRgdResources(
       name: entry.name,
       value: entry.value,
     })),
-    ...RIVET_STORAGE_RETENTION_DEFAULTS.map((entry) => ({
-      name: entry.name,
-      value: entry.value,
-    })),
+    ...(isS3
+      ? []
+      : RIVET_STORAGE_RETENTION_DEFAULTS.map((entry) => ({
+          name: entry.name,
+          value: entry.value,
+        }))),
     { name: 'RIVET__API_PEER__ADVERTISE_ADDRESS', value: '$(POD_IP):6421' },
     { name: 'RIVET__TELEMETRY__ENABLED', value: 'false' },
   ];
