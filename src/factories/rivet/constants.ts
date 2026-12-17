@@ -116,17 +116,18 @@ export const RIVET_STORAGE_RETENTION_DEFAULTS = [
 // Verified against rivet-engine 3.1.3's DepotConfig (deny_unknown_fields):
 // when backed by object storage (S3), Rivet's default cold-store settings flush
 // tiny L0 SSTs every few seconds across all partitions and compact every 4 L0s,
-// driving excessive PUT/GET/LIST request churn. Coalescing cold flushes and
-// memtable flushes over 10 m / 8 MiB (data remains replicated in block WALs),
-// raising L0 compaction thresholds to 24 SSTs, caching flushed and compacted
-// SSTs in the local cold-store disk cache, refreshing manifests every 60 s,
-// capping auto-balancing at 1 partition per core, and raising background
-// cold-read concurrency to 16 cuts S3 API churn substantially while keeping
-// hot reads local and speeding up replica catch-up.
+// driving excessive PUT/GET/LIST request churn. Coalescing cold flushes over
+// 5 m / 8 MiB (must satisfy write_to_cold_after_ms * 1.1 < stop_timeout_ms,
+// whose default is 480 s) and memtable flushes over 10 m (data remains
+// replicated in block WALs), raising L0 compaction thresholds to 24 SSTs,
+// caching flushed and compacted SSTs in the local cold-store disk cache,
+// refreshing manifests every 60 s, capping auto-balancing at 1 partition per
+// core, and raising background cold-read concurrency to 16 cuts S3 API churn
+// substantially while keeping hot reads local and speeding up replica catch-up.
 
 /** Coalesced cold-store flush, compaction, local caching, and catch-up defaults for S3 storage. */
 export const RIVET_S3_COLD_STORE_DEFAULTS = [
-  { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '600000' },
+  { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '300000' },
   { name: 'RIVET__STORAGE__WRITE_TO_COLD_ABOVE_BYTES', value: '8388608' },
   { name: 'RIVET__STORAGE__FLUSH_PIGGYBACK_MIN_BYTES', value: '1048576' },
   { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '600000' },

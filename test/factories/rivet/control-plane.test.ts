@@ -419,7 +419,7 @@ describe('typekro/rivet control plane', () => {
           name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
           value: String(12 * 1024 * 1024 * 1024),
         },
-        { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '600000' },
+        { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '300000' },
         { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '600000' },
         { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '24' },
         { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_FLUSH', value: 'true' },
@@ -428,6 +428,14 @@ describe('typekro/rivet control plane', () => {
         ...RIVET_S3_COLD_STORE_DEFAULTS,
       ])
     );
+    const writeToColdAfterMs = Number(
+      RIVET_S3_COLD_STORE_DEFAULTS.find(
+        (entry) => entry.name === 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS'
+      )?.value
+    );
+    // Rivet validates that write_to_cold_after_ms + 10% jitter stays strictly below
+    // storage.stop_timeout_ms (default 480000 ms).
+    expect(writeToColdAfterMs * 1.1).toBeLessThan(480_000);
     expect(envNames).not.toContain('RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH');
     expect(envNames).not.toContain('RIVET__STORAGE__AUTO_PROVISION_PARTITIONS');
     expect(envNames).not.toContain('RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES');
