@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-17
+
+### Added
+
+- **New integration: `typekro/rivet`.** Factories for a self-hosted Rivet engine (3.1.3, pinned by
+  digest) control plane. `createRivetControlPlaneResources` composes the direct-mode resources: a
+  ClusterIP API Service (:6420), a headless peer Service (:6421), a NetworkPolicy that limits peer
+  traffic to the engine pods, a StatefulSet with graceful shutdown and a startup guard against
+  orphaned `volume_seq=0` state, an optional workload-identity ServiceAccount and
+  PodDisruptionBudget, and an idempotent namespace and pool bootstrap Job. `rivetControlPlane`,
+  `rivetControlPlaneS3` and `rivetControlPlaneAdminToken` are the KRO resource graphs. S3 object
+  storage must authenticate through workload identity (static AWS keys are refused), file-system
+  storage is refused with more than one replica, and disk budgets are bounded. (#325)
+- **CloudNativePG `Database`.** `database()` in `typekro/cnpg` creates a typed
+  `postgresql.cnpg.io/v1` `Database`, with `databaseReadinessEvaluator`. (#326)
+- **External Secrets `PushSecret` and readiness evaluators.** `pushSecret()` in
+  `typekro/external-secrets` creates an `external-secrets.io/v1alpha1` `PushSecret`.
+  `ExternalSecretSpec` and the AWS Pod Identity provider gain `refreshPolicy`, `dataFrom`
+  `find`/`rewrite`/`sourceRef`, template options, `externalID` and `secretsManager` settings.
+  `externalSecretSyncedReadinessEvaluator` and `externalSecretSyncAttemptedReadinessEvaluator` are
+  exported. (#326)
+- **Envoy Gateway `EnvoyProxy`.** `envoyProxy()` in `typekro/envoy-ai-gateway` creates a typed
+  `gateway.envoyproxy.io/v1alpha1` `EnvoyProxy` for Kubernetes provider placement, service settings
+  and structured access logs. (#326)
+- **New integration: `typekro/metrics-server`.** `metricsServerHelmRepository`,
+  `metricsServerHelmRelease` and `metricsServerBootstrap` install metrics-server, defaulting to
+  `--kubelet-preferred-address-types=InternalIP`. (#326)
+- **Portable readiness evaluators.** `typekro/advanced` exports
+  `observedResourceReadinessEvaluator`, `observedReadyConditionReadinessEvaluator` and
+  `jobCompletionReadinessEvaluator`. (#326)
+
 ### Fixed
 
 - **A read whose connection stalled before the API server answered failed the call after its
@@ -15,11 +46,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another connection returns at once. The Bun HTTP client now sends a second copy of a GET or LIST
   on a new connection when no response headers have arrived after `httpTimeouts.readHedgeDelay`
   (default 10 seconds). The first complete response wins, both copies share the read budget, and
-  writes, deletes and watches are never duplicated. `readHedgeDelay: 0` turns it off.
+  writes, deletes and watches are never duplicated. `readHedgeDelay: 0` turns it off. (#292)
 - **The pre-hoist safety gate refused a deploy when one owned-namespace page timed out.**
   `listNamespacesOwnedByRgd` now re-issues a page once after a request timeout before the error
   reaches the fail-closed gate (and teardown). A response from the server, such as a 403, still
-  fails immediately.
+  fails immediately. (#292)
+- **A container push is verified by its digest, not by one tag read.** After `buildx build
+  --push`, verification read the tag once and treated that read as authoritative, but a registry
+  need not make a freshly pushed tag readable at once (Amazon ECR documents no read-after-write
+  consistency for tags), so a successful push could fail verification. Verification now reads
+  `repository@<digest>` from the BuildKit metadata: a different digest fails at once, and absence
+  is re-read with backoff until the operation timeout. The tag read is secondary. A tag that
+  resolves to other content fails at once when the tag is fixed (content-derived, or immutable in
+  the registry) and is re-read with backoff when it is mutable. `RegistrySession` gains an optional
+  `tagMutability`, which the ECR handler reports. (#323)
 
 ## [0.51.1] - 2026-11-28
 
