@@ -376,6 +376,33 @@ export function createKubernetesObjectApiWithDiscovery(
       this.apiVersionResourceCache = shared;
     }
 
+    /**
+     * client-node's discovery lookup, guarded against a malformed answer. client-node stores any
+     * 2xx discovery response, and on the next lookup dereferences its `resources` BEFORE deciding
+     * whether to refetch, so one response without a `resources` array (`resources: null`, or
+     * missing) would fail every later lookup for that `apiVersion` — in every client sharing the
+     * map — even after the server recovered. Such an entry is never served and never kept: it is
+     * dropped before the lookup and after it, so the next lookup asks the server again.
+     */
+    protected override async resource(
+      apiVersion: string,
+      kind: string,
+      options?: Configuration
+    ): Promise<k8s.V1APIResource | undefined> {
+      this.dropMalformedDiscovery(apiVersion);
+      try {
+        return await super.resource(apiVersion, kind, options);
+      } finally {
+        this.dropMalformedDiscovery(apiVersion);
+      }
+    }
+
+    private dropMalformedDiscovery(apiVersion: string): void {
+      const cache = this.apiVersionResourceCache;
+      const entry = cache[apiVersion] as { resources?: unknown } | undefined;
+      if (entry !== undefined && !Array.isArray(entry?.resources)) delete cache[apiVersion];
+    }
+
     private withRawCrd<T>(
       spec: { apiVersion?: string | undefined; kind?: string | undefined },
       operation: () => Promise<T>

@@ -70,7 +70,7 @@ describe('SharedApiDiscovery', () => {
   });
 
   it('drops the least recently used scope beyond its capacity', () => {
-    const shared = new SharedApiDiscovery(2);
+    const shared = new SharedApiDiscovery({ maxScopes: 2 });
     const one = mapFor(shared, kubeConfig({ server: 'https://1.example.invalid' }));
     mapFor(shared, kubeConfig({ server: 'https://2.example.invalid' }));
     mapFor(shared, kubeConfig({ server: 'https://1.example.invalid' }));
@@ -78,6 +78,18 @@ describe('SharedApiDiscovery', () => {
 
     expect(shared.size).toBe(2);
     expect(mapFor(shared, kubeConfig({ server: 'https://1.example.invalid' }))).toBe(one as object);
+  });
+
+  it('starts a scope afresh once its map is older than the TTL', () => {
+    let clock = 0;
+    const shared = new SharedApiDiscovery({ ttlMs: 1_000, now: () => clock });
+    const first = mapFor(shared, kubeConfig());
+    clock = 999;
+    expect(mapFor(shared, kubeConfig())).toBe(first);
+    clock = 1_000;
+    const renewed = mapFor(shared, kubeConfig());
+    expect(renewed).not.toBe(first);
+    expect(renewed).toEqual({});
   });
 
   it('shares nothing for a kubeconfig that selects no cluster', () => {

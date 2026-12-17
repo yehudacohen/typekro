@@ -53,7 +53,12 @@ interface FakeApiServer {
  * Just enough of an API server: core/v1 discovery and two objects. The first discovery answer
  * lists only Namespace; later answers also list ConfigMap, as after a kind was added.
  */
-async function fakeApiServer(): Promise<FakeApiServer> {
+async function fakeApiServer(
+  options: {
+    /** The first discovery answer is a 2xx without a usable `resources` array. */
+    readonly malformedFirstDiscovery?: { readonly resources: null } | Record<string, never>;
+  } = {}
+): Promise<FakeApiServer> {
   const paths: string[] = [];
   const authorizations: (string | undefined)[] = [];
   let discoveries = 0;
@@ -67,12 +72,16 @@ async function fakeApiServer(): Promise<FakeApiServer> {
     };
     if (path === '/api/v1') {
       discoveries++;
+      if (discoveries === 1 && options.malformedFirstDiscovery) {
+        send({ kind: 'APIResourceList', groupVersion: 'v1', ...options.malformedFirstDiscovery });
+        return;
+      }
       send({
         kind: 'APIResourceList',
         groupVersion: 'v1',
         resources: [
           { name: 'namespaces', namespaced: false, kind: 'Namespace', verbs: ['get'] },
-          ...(discoveries > 1
+          ...(discoveries > 1 && !options.malformedFirstDiscovery
             ? [{ name: 'configmaps', namespaced: true, kind: 'ConfigMap', verbs: ['get'] }]
             : []),
         ],
@@ -215,6 +224,29 @@ describe('provider reads with shared discovery', () => {
       await server.close();
     }
   });
+
+  for (const [label, malformed] of [
+    ['no resources array', {}],
+    ['resources: null', { resources: null }],
+  ] as const) {
+    it(`does not keep a discovery answer with ${label}: the next check asks again`, async () => {
+      const server = await fakeApiServer({ malformedFirstDiscovery: malformed });
+      try {
+        const props = boundTokenProps(server.url);
+        // The first check gets the malformed answer and fails: that is an answer, not a stall.
+        await expect(
+          detectKroResourceIdentityDriftForTest(props, outputFor(props))
+        ).rejects.toThrow();
+        // The server recovered. The shared discovery must not still hold the malformed entry.
+        await driftCheck(props);
+        await driftCheck(props);
+
+        expect(server.paths.filter((path) => path === '/api/v1')).toHaveLength(2);
+      } finally {
+        await server.close();
+      }
+    });
+  }
 
   it('uses a rotated bound token on the very next check', async () => {
     const server = await fakeApiServer();

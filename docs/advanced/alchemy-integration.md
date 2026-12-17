@@ -337,7 +337,8 @@ per cluster and context for the life of the process, so each kind is resolved on
 before every check. Only discovery is shared: every check still loads the kubeconfig and builds its
 own client, so credentials behave exactly as with a brand-new client. A rotated token, an exec
 plugin that mints a new token on each run, or a rewritten token file is used on the next check. A
-kind missing from the shared discovery is discovered again.
+kind missing from the shared discovery is discovered again, a malformed discovery answer is never
+kept, and the shared discovery is renewed every 5 minutes.
 
 Two layers can time the same request out: the HTTP client's own socket timer (under Bun) and the
 deadline around the call. Both raise a `RequestTimeoutError` — `PollTimeoutError` extends it — so a

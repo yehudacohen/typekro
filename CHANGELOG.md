@@ -42,7 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   but now share API discovery per cluster and context for the life of the process, which halves
   their requests. Only discovery is shared, never a client or credentials: a rotated token, an exec
   plugin minting a new token per run, or a rewritten token file is used on the next check. A kind
-  missing from the shared discovery is discovered again. (#328)
+  missing from the shared discovery is discovered again, a discovery answer without a `resources`
+  list is never kept, and the shared discovery is renewed every 5 minutes. (#328)
 
 ## [0.52.0] - 2026-12-17
 

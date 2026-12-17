@@ -16,11 +16,14 @@
  *
  * The map is chosen by the cluster (name, server, CA material, TLS verification) and the context
  * name — never by credentials. A kind missing from the map is discovered again, because client-node
- * re-fetches an `apiVersion` whose cached resource list lacks the kind.
+ * re-fetches an `apiVersion` whose cached resource list lacks the kind. A scope's map is also
+ * started afresh once it is older than {@link CLUSTER_CAPABILITY_CACHE_TTL_MS} (5 minutes, the
+ * same lifetime as the cluster capability cache), so a kind that was removed or changed scope is
+ * not resolved from stale data for longer than that.
  */
 
 import type * as k8s from '@kubernetes/client-node';
-import { clusterIdentity } from './api-capability.js';
+import { CLUSTER_CAPABILITY_CACHE_TTL_MS, clusterIdentity } from './api-capability.js';
 import type { ApiDiscoveryCache } from './bun-api-client.js';
 
 /**
@@ -33,28 +36,50 @@ export function discoveryScope(kubeConfig: k8s.KubeConfig): string | undefined {
   return `${cluster}|${kubeConfig.getCurrentContext()}`;
 }
 
+/** Options for {@link SharedApiDiscovery}. */
+export interface SharedApiDiscoveryOptions {
+  /** How many scopes to keep; least recently used ones are dropped beyond it. Default 16. */
+  readonly maxScopes?: number;
+  /** How long a scope's map is used before it is started afresh. Default 5 minutes. */
+  readonly ttlMs?: number;
+  /** The clock, for tests. Default `Date.now`. */
+  readonly now?: () => number;
+}
+
 /**
  * Discovery maps, one per {@link discoveryScope}. Least recently used scopes are dropped beyond
- * `maxScopes`; a dropped scope only costs its next client one discovery request.
+ * `maxScopes`, and a map older than `ttlMs` is replaced by an empty one; either only costs the next
+ * client one discovery request per kind.
  */
 export class SharedApiDiscovery {
-  private readonly scopes = new Map<string, ApiDiscoveryCache>();
+  private readonly scopes = new Map<
+    string,
+    { readonly discovery: ApiDiscoveryCache; readonly createdAt: number }
+  >();
+  private readonly maxScopes: number;
+  private readonly ttlMs: number;
+  private readonly now: () => number;
 
-  constructor(private readonly maxScopes = 16) {}
+  constructor(options: SharedApiDiscoveryOptions = {}) {
+    this.maxScopes = options.maxScopes ?? 16;
+    this.ttlMs = options.ttlMs ?? CLUSTER_CAPABILITY_CACHE_TTL_MS;
+    this.now = options.now ?? Date.now;
+  }
 
   /** The discovery map for this kubeconfig's cluster and context, or `undefined` if it has none. */
   forKubeConfig(kubeConfig: k8s.KubeConfig): ApiDiscoveryCache | undefined {
     const scope = discoveryScope(kubeConfig);
     if (scope === undefined) return undefined;
+    const now = this.now();
     const existing = this.scopes.get(scope);
-    if (existing) {
+    this.scopes.delete(scope);
+    if (existing && now - existing.createdAt < this.ttlMs) {
       // Refresh its position: Map iteration order is insertion order.
-      this.scopes.delete(scope);
       this.scopes.set(scope, existing);
-      return existing;
+      return existing.discovery;
     }
     const created: ApiDiscoveryCache = {};
-    this.scopes.set(scope, created);
+    this.scopes.set(scope, { discovery: created, createdAt: now });
     while (this.scopes.size > this.maxScopes) {
       const oldest = this.scopes.keys().next().value;
       if (oldest === undefined) break;
