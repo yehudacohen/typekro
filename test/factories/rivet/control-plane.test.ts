@@ -3,6 +3,7 @@ import { ValidationError } from '../../../src/core/errors.js';
 import {
   createRivetControlPlaneResources,
   RIVET_API_PORT,
+  RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS,
   RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES,
   RIVET_DEFAULT_ENGINE_IMAGE,
   RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES,
@@ -21,6 +22,7 @@ import {
   rivetControlPlane,
   rivetControlPlaneAdminToken,
   rivetControlPlaneS3,
+  rivetS3ColdStoreDiskCacheBytes,
   rivetStorageDiskBudgets,
 } from '../../../src/factories/rivet/index.js';
 
@@ -35,6 +37,20 @@ describe('typekro/rivet control plane', () => {
     expect(RIVET_API_PORT).toBe(6420);
     expect(RIVET_PEER_PORT).toBe(6421);
     expect(RIVET_DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS).toBe(660);
+    expect(RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS).toBe(600_000);
+  });
+
+  it('scales and clamps S3 cold-store local disk cache budgets from PVC size', () => {
+    const MIB = 1024 * 1024;
+    const GIB = 1024 * MIB;
+    expect(rivetS3ColdStoreDiskCacheBytes('512Mi')).toBe(256 * MIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('5Gi')).toBe(Math.floor(5 * GIB * 0.25));
+    expect(rivetS3ColdStoreDiskCacheBytes('10Gi')).toBe(Math.floor(10 * GIB * 0.25));
+    expect(rivetS3ColdStoreDiskCacheBytes('20Gi')).toBe(4 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('50Gi')).toBe(4 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('unparseable')).toBe(
+      RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES
+    );
   });
 
   it('scales and clamps disk budgets from Kubernetes storage quantities', () => {
@@ -144,6 +160,7 @@ describe('typekro/rivet control plane', () => {
         },
         { name: 'RIVET__STORAGE__AUTO_PROVISION_PARTITIONS', value: '1' },
         { name: 'RIVET__STORAGE__BALANCING__ENABLED', value: 'false' },
+        { name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS', value: '600000' },
         { name: 'RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES', value: String(512 * 1024 * 1024) },
         {
           name: 'RIVET__STORAGE__LOG_SHARD__MAX_RETAINED_PAYLOAD_BYTES',
@@ -354,14 +371,40 @@ describe('typekro/rivet control plane', () => {
           value: 'https://s3.us-east-1.amazonaws.com',
         },
         { name: 'RIVET__STORAGE__BALANCING__ENABLED', value: 'true' },
+        { name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS', value: '600000' },
+        {
+          name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
+          value: String(4 * 1024 * 1024 * 1024),
+        },
+        { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '180000' },
+        { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '24' },
         ...RIVET_S3_COLD_STORE_DEFAULTS,
       ])
     );
     expect(envNames).not.toContain('RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH');
     expect(envNames).not.toContain('RIVET__STORAGE__AUTO_PROVISION_PARTITIONS');
     expect(envNames).not.toContain('RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES');
-    expect(envNames).not.toContain('RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES');
     expect(envNames.some((name) => /ACCESS_KEY|SECRET/u.test(name))).toBe(false);
+  });
+
+  it('allows overriding missingWorkerMs and coldStoreDiskCacheBytes on S3 clusters', () => {
+    const handles = createRivetControlPlaneResources({
+      name: 'rivet',
+      namespace: 'platform-rivet',
+      replicas: 3,
+      diskSize: '20Gi',
+      missingWorkerMs: 900_000,
+      coldStoreDiskCacheBytes: 1024 * 1024 * 1024,
+      objectStorage: { kind: 's3', bucket: 'example-rivet', region: 'us-east-1' },
+      namespacePools: [{ namespace: 'default', pools: ['actors'] }],
+    });
+    const env = handles.engines.spec.template.spec?.containers[0]?.env ?? [];
+    expect(env).toEqual(
+      expect.arrayContaining([
+        { name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS', value: '900000' },
+        { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES', value: String(1024 * 1024 * 1024) },
+      ])
+    );
   });
 
   it('supports custom spreadTopologyKey and createServiceAccount: false', () => {
@@ -490,6 +533,13 @@ describe('typekro/rivet control plane', () => {
     expect(() =>
       createRivetControlPlaneResources({
         ...base,
+        missingWorkerMs: 0,
+      })
+    ).toThrow(/missingWorkerMs/u);
+
+    expect(() =>
+      createRivetControlPlaneResources({
+        ...base,
         namespacePools: [],
       })
     ).toThrow(/at least one namespacePools entry/u);
@@ -507,6 +557,8 @@ describe('typekro/rivet control plane', () => {
     );
     expect(fsYaml).toContain('RIVET__STORAGE__AUTO_PROVISION_PARTITIONS');
     expect(fsYaml).toContain('RIVET__STORAGE__BALANCING__ENABLED');
+    expect(fsYaml).toContain('RIVET__STORAGE__BALANCING__MISSING_WORKER_MS');
+    expect(fsYaml).toContain(`value: '${RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS}'`);
     expect(fsYaml).toContain(`value: '${RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES}'`);
     expect(fsYaml).toContain(`value: '${RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES}'`);
     expect(fsYaml).toContain('rivet-startup-orphan-guard');
@@ -519,6 +571,7 @@ describe('typekro/rivet control plane', () => {
     expect(s3Yaml).toContain('RIVET__OBJECT_STORAGE__PRIMARY__S3__BUCKET');
     expect(s3Yaml).toContain('RIVET__OBJECT_STORAGE__PRIMARY__S3__REGION');
     expect(s3Yaml).toContain('RIVET__OBJECT_STORAGE__PRIMARY__S3__PREFIX');
+    expect(s3Yaml).toContain('RIVET__STORAGE__BALANCING__MISSING_WORKER_MS');
     for (const entry of RIVET_S3_COLD_STORE_DEFAULTS) {
       expect(s3Yaml).toContain(entry.name);
     }

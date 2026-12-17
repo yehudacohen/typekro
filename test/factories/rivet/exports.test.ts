@@ -11,6 +11,8 @@ describe('typekro/rivet exports', () => {
     });
     expect(typeof rivet.createRivetControlPlaneResources).toBe('function');
     expect(typeof rivet.rivetStorageDiskBudgets).toBe('function');
+    expect(typeof rivet.rivetS3ColdStoreDiskCacheBytes).toBe('function');
+    expect(rivet.RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS).toBe(600_000);
     expect(typeof rivet.rivetControlPlane.toYaml).toBe('function');
     expect(typeof rivet.rivetControlPlaneS3.toYaml).toBe('function');
     expect(typeof rivet.rivetControlPlaneAdminToken.toYaml).toBe('function');

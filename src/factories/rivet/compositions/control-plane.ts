@@ -13,6 +13,7 @@ import { job } from '../../kubernetes/workloads/job.js';
 import { statefulSet } from '../../kubernetes/workloads/stateful-set.js';
 import {
   RIVET_API_PORT,
+  RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS,
   RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES,
   RIVET_DEFAULT_CURL_IMAGE,
   RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES,
@@ -113,6 +114,10 @@ function createRivetControlPlaneRgdResources(
     ...objectStorageEnv.map((entry) => ({ name: entry.name, value: entry.value })),
     { name: 'RIVET__STORAGE__AUTO_PROVISION_PARTITIONS', value: '1' },
     { name: 'RIVET__STORAGE__BALANCING__ENABLED', value: 'false' },
+    {
+      name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS',
+      value: String(RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS),
+    },
     {
       name: 'RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES',
       value: String(RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES),

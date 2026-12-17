@@ -23,6 +23,13 @@ export const RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES = 128 * 1024 * 1
 /** Default per-replica Rivet cold store disk cache budget (256 MiB, sized for a 5Gi PVC). */
 export const RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES = 256 * 1024 * 1024;
 
+// Well above the typical 2-3 minute block-storage detach/reattach and node-boot
+// window so the tablet balancer does not prematurely evict replicas during a
+// rolling node replacement or transient host restart.
+
+/** Default missing-worker grace period before tablet rebalancing evicts a worker (10m). */
+export const RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS = 600_000;
+
 // Strictly below `system-cluster-critical` (2,000,000,000) so it never preempts
 // CoreDNS/Karpenter/CSI controllers, while preempting ordinary priority-0
 // stateless pods off a volume-pinned AZ node during restarts.
@@ -100,18 +107,19 @@ export const RIVET_STORAGE_RETENTION_DEFAULTS = [
 // when backed by object storage (S3), Rivet's default cold-store settings flush
 // tiny L0 SSTs every few seconds across all partitions and compact every 4 L0s,
 // driving excessive PUT/GET request churn. Coalescing cold flushes over
-// 60 s / 8 MiB (data remains replicated in block WALs), raising L0 compaction
-// thresholds, slowing manifest refreshes, capping auto-balancing at 1 partition
-// per core, and raising background cold-read concurrency to 16 cuts S3 API
-// churn by ~10x while speeding up replica catch-up.
+// 60 s / 8 MiB (data remains replicated in block WALs), throttling memtable
+// flushes to 180 s, raising L0 compaction thresholds to 24 SSTs, slowing
+// manifest refreshes, capping auto-balancing at 1 partition per core, and
+// raising background cold-read concurrency to 16 cuts S3 API churn substantially
+// while speeding up replica catch-up.
 
 /** Coalesced cold-store flush, compaction, and catch-up defaults for S3 object storage. */
 export const RIVET_S3_COLD_STORE_DEFAULTS = [
   { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '60000' },
   { name: 'RIVET__STORAGE__WRITE_TO_COLD_ABOVE_BYTES', value: '8388608' },
   { name: 'RIVET__STORAGE__FLUSH_PIGGYBACK_MIN_BYTES', value: '1048576' },
-  { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '30000' },
-  { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '16' },
+  { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '180000' },
+  { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '24' },
   { name: 'RIVET__STORAGE__COLD_STORE__COMPACTED_SST_BYTES', value: '67108864' },
   { name: 'RIVET__STORAGE__COLD_STORE__UNFLUSHED_BUDGET_BYTES', value: '67108864' },
   { name: 'RIVET__STORAGE__MANIFEST_REFRESH_MS', value: '15000' },

@@ -95,9 +95,11 @@ export interface RivetControlPlaneOptions {
   readonly autoProvisionPartitions?: number;
   /** Whether Rivet's multi-worker tablet balancer is enabled. Defaults to `replicas > 1`. */
   readonly storageBalancingEnabled?: boolean;
+  /** Milliseconds before the balancer treats a missing worker as lost. Defaults to `600000` (10m). */
+  readonly missingWorkerMs?: number;
   /** Explicit log-shard disk budget in bytes for file-system object storage. */
   readonly logShardMaxDiskBytes?: number;
-  /** Explicit cold-store disk cache budget in bytes for file-system object storage. */
+  /** Explicit cold-store disk cache budget in bytes. Defaults to PVC-derived budget (`25%` up to `4GiB` on S3). */
   readonly coldStoreDiskCacheBytes?: number;
   /** Kubernetes Secret holding the engine admin token. Defaults to `${name}-token`. */
   readonly tokenSecretName?: string;

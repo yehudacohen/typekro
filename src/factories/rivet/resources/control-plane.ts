@@ -20,6 +20,7 @@ import { job } from '../../kubernetes/workloads/job.js';
 import { statefulSet } from '../../kubernetes/workloads/stateful-set.js';
 import {
   RIVET_API_PORT,
+  RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS,
   RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES,
   RIVET_DEFAULT_CURL_IMAGE,
   RIVET_DEFAULT_ENGINE_IMAGE,
@@ -125,6 +126,19 @@ function assertDnsLabel(value: string, field: string, resourceName: string): str
     );
   }
   return value;
+}
+
+/**
+ * Derives a bounded SlateDB cold-store local disk cache budget for S3-backed
+ * replicas from the PVC size (`25%` of PVC capacity, clamped to `256 MiB..4 GiB`).
+ */
+export function rivetS3ColdStoreDiskCacheBytes(diskSize: string): number {
+  const match = /^(\d+)(Mi|Gi|Ti)$/u.exec(diskSize.trim());
+  if (!match) return RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES;
+  const amount = Number(match[1]);
+  const unit = match[2];
+  const bytes = amount * (unit === 'Ti' ? TIB : unit === 'Gi' ? GIB : MIB);
+  return Math.min(4 * GIB, Math.max(256 * MIB, Math.floor(bytes * 0.25)));
 }
 
 /**
@@ -397,12 +411,14 @@ export function createRivetControlPlaneResources(
     options.autoProvisionPartitions ?? (replicas === 1 ? 1 : undefined);
   // One worker has nowhere to place replicas; several balance partitions across zones.
   const storageBalancingEnabled = options.storageBalancingEnabled ?? replicas > 1;
+  const missingWorkerMs = options.missingWorkerMs ?? RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS;
   // File-system object storage lives on the instance's own disk, so disk budgets leave it room.
   const sharedDisk = options.objectStorage?.kind !== 's3';
   const logShardMaxDiskBytes = options.logShardMaxDiskBytes ?? diskBudgets.logShardMaxDiskBytes;
   const logShardMaxRetainedPayloadBytes = diskBudgets.logShardMaxRetainedPayloadBytes;
   const coldStoreDiskCacheBytes =
-    options.coldStoreDiskCacheBytes ?? diskBudgets.coldStoreDiskCacheBytes;
+    options.coldStoreDiskCacheBytes ??
+    (sharedDisk ? diskBudgets.coldStoreDiskCacheBytes : rivetS3ColdStoreDiskCacheBytes(diskSize));
   if (
     autoProvisionPartitions !== undefined &&
     (!Number.isInteger(autoProvisionPartitions) || autoProvisionPartitions < 1)
@@ -412,6 +428,14 @@ export function createRivetControlPlaneResources(
       'RivetControlPlane',
       name,
       'autoProvisionPartitions'
+    );
+  }
+  if (!Number.isInteger(missingWorkerMs) || missingWorkerMs < 1) {
+    throw new ValidationError(
+      `Rivet control plane missingWorkerMs must be a positive integer (received ${String(missingWorkerMs)}).`,
+      'RivetControlPlane',
+      name,
+      'missingWorkerMs'
     );
   }
   if (!Number.isInteger(logShardMaxDiskBytes) || logShardMaxDiskBytes < 1) {
@@ -610,6 +634,14 @@ export function createRivetControlPlaneResources(
           },
         ]
       : []),
+    {
+      name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS',
+      value: String(missingWorkerMs),
+    },
+    {
+      name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
+      value: String(coldStoreDiskCacheBytes),
+    },
     ...(sharedDisk
       ? [
           {
@@ -619,10 +651,6 @@ export function createRivetControlPlaneResources(
           {
             name: 'RIVET__STORAGE__LOG_SHARD__MAX_RETAINED_PAYLOAD_BYTES',
             value: String(logShardMaxRetainedPayloadBytes),
-          },
-          {
-            name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
-            value: String(coldStoreDiskCacheBytes),
           },
           ...RIVET_STORAGE_RETENTION_DEFAULTS.map((entry) => ({
             name: entry.name,
