@@ -21,9 +21,11 @@ import { statefulSet } from '../../kubernetes/workloads/stateful-set.js';
 import {
   RIVET_API_PORT,
   RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS,
+  RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE,
   RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES,
   RIVET_DEFAULT_CURL_IMAGE,
   RIVET_DEFAULT_ENGINE_IMAGE,
+  RIVET_DEFAULT_INITIAL_PARTITIONS,
   RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES,
   RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES,
   RIVET_DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
@@ -42,6 +44,7 @@ import type {
   RivetControlPlaneResourceHandles,
   RivetControlPlaneResourcesSpec,
   RivetControlPlaneToleration,
+  RivetPartitionProvisionOptions,
   RivetStorageDiskBudgets,
 } from '../types.js';
 
@@ -126,6 +129,67 @@ function assertDnsLabel(value: string, field: string, resourceName: string): str
     );
   }
   return value;
+}
+
+/**
+ * Builds the `rivet-engine` CLI arguments for fresh multi-worker cluster partition
+ * provisioning (`storage partition provision`). Defaults to `8` partitions so fresh
+ * clusters avoid 32-partition cold-store overhead while never altering existing manifests.
+ */
+export function buildRivetPartitionProvisionArgs(
+  options: RivetPartitionProvisionOptions
+): readonly string[] {
+  const partitions = options.partitions ?? RIVET_DEFAULT_INITIAL_PARTITIONS;
+  if (!Number.isInteger(partitions) || partitions < 1) {
+    throw new ValidationError(
+      `Rivet partition provision count must be a positive integer (received ${String(partitions)}).`,
+      'RivetControlPlane',
+      'rivet',
+      'partitions'
+    );
+  }
+  if (options.workers.length === 0) {
+    throw new ValidationError(
+      'Rivet partition provision requires at least one worker ID.',
+      'RivetControlPlane',
+      'rivet',
+      'workers'
+    );
+  }
+  const workers: string[] = [];
+  for (const rawWorker of options.workers) {
+    const worker = rawWorker.trim();
+    if (worker === '' || /\s/u.test(worker)) {
+      throw new ValidationError(
+        `Rivet partition provision worker ID ${JSON.stringify(rawWorker)} must be non-empty without whitespace.`,
+        'RivetControlPlane',
+        'rivet',
+        'workers'
+      );
+    }
+    workers.push(worker);
+  }
+  if (
+    options.concurrency !== undefined &&
+    (!Number.isInteger(options.concurrency) || options.concurrency < 1)
+  ) {
+    throw new ValidationError(
+      `Rivet partition provision concurrency must be a positive integer (received ${String(options.concurrency)}).`,
+      'RivetControlPlane',
+      'rivet',
+      'concurrency'
+    );
+  }
+  return [
+    'storage',
+    'partition',
+    'provision',
+    '--partitions',
+    String(partitions),
+    ...(options.concurrency !== undefined ? ['--concurrency', String(options.concurrency)] : []),
+    '--workers',
+    ...workers,
+  ];
 }
 
 /**
@@ -407,11 +471,18 @@ export function createRivetControlPlaneResources(
   const curlImage = options.curlImage ?? RIVET_DEFAULT_CURL_IMAGE;
   const diskSize = options.diskSize ?? '50Gi';
   const diskBudgets = rivetStorageDiskBudgets(diskSize);
+  const initialPartitions =
+    options.initialPartitions ?? (replicas === 1 ? 1 : RIVET_DEFAULT_INITIAL_PARTITIONS);
+  // Single-worker clusters auto-provision on boot; multi-worker clusters leave
+  // `storage.auto_provision_partitions` unset by default (Rivet 3.1.3 warns if set on
+  // multi-worker clusters and uses `storage partition provision` + balancer instead).
   const autoProvisionPartitions =
-    options.autoProvisionPartitions ?? (replicas === 1 ? 1 : undefined);
+    options.autoProvisionPartitions ?? (replicas === 1 ? initialPartitions : undefined);
   // One worker has nowhere to place replicas; several balance partitions across zones.
   const storageBalancingEnabled = options.storageBalancingEnabled ?? replicas > 1;
   const missingWorkerMs = options.missingWorkerMs ?? RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS;
+  const partitionsPerCore =
+    options.partitionsPerCore ?? RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE;
   // File-system object storage lives on the instance's own disk, so disk budgets leave it room.
   const sharedDisk = options.objectStorage?.kind !== 's3';
   const logShardMaxDiskBytes = options.logShardMaxDiskBytes ?? diskBudgets.logShardMaxDiskBytes;
@@ -419,6 +490,14 @@ export function createRivetControlPlaneResources(
   const coldStoreDiskCacheBytes =
     options.coldStoreDiskCacheBytes ??
     (sharedDisk ? diskBudgets.coldStoreDiskCacheBytes : rivetS3ColdStoreDiskCacheBytes(diskSize));
+  if (!Number.isInteger(initialPartitions) || initialPartitions < 1) {
+    throw new ValidationError(
+      `Rivet control plane initialPartitions must be a positive integer (received ${String(initialPartitions)}).`,
+      'RivetControlPlane',
+      name,
+      'initialPartitions'
+    );
+  }
   if (
     autoProvisionPartitions !== undefined &&
     (!Number.isInteger(autoProvisionPartitions) || autoProvisionPartitions < 1)
@@ -436,6 +515,14 @@ export function createRivetControlPlaneResources(
       'RivetControlPlane',
       name,
       'missingWorkerMs'
+    );
+  }
+  if (!Number.isInteger(partitionsPerCore) || partitionsPerCore < 1) {
+    throw new ValidationError(
+      `Rivet control plane partitionsPerCore must be a positive integer (received ${String(partitionsPerCore)}).`,
+      'RivetControlPlane',
+      name,
+      'partitionsPerCore'
     );
   }
   if (!Number.isInteger(logShardMaxDiskBytes) || logShardMaxDiskBytes < 1) {
@@ -637,6 +724,10 @@ export function createRivetControlPlaneResources(
     {
       name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS',
       value: String(missingWorkerMs),
+    },
+    {
+      name: 'RIVET__STORAGE__BALANCING__PARTITIONS_PER_CORE',
+      value: String(partitionsPerCore),
     },
     {
       name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
@@ -882,5 +973,6 @@ export function createRivetControlPlaneResources(
     engines,
     configure,
     nodeEndpoint: endpoint,
+    initialPartitions,
   };
 }

@@ -67,6 +67,16 @@ export interface RivetStorageDiskBudgets {
   readonly coldStoreDiskCacheBytes: number;
 }
 
+/** Options for {@link buildRivetPartitionProvisionArgs}. */
+export interface RivetPartitionProvisionOptions {
+  /** Number of initial partitions to provision on an empty cluster. Defaults to `8`. */
+  readonly partitions?: number;
+  /** Worker IDs participating in the initial cluster placement (at least one). */
+  readonly workers: readonly string[];
+  /** Optional coordinator request concurrency for provisioning (`--concurrency`). */
+  readonly concurrency?: number;
+}
+
 /** Dependency accepted by {@link RivetControlPlaneOptions.dependsOn}. */
 export type RivetControlPlaneDependency =
   | string
@@ -91,12 +101,16 @@ export interface RivetControlPlaneOptions {
   readonly storageClassName?: string;
   /** Graceful shutdown period in seconds (minimum `30`). Defaults to `660`. */
   readonly terminationGracePeriodSeconds?: number;
-  /** Storage partition count to auto-provision on startup. Defaults to `1` when `replicas === 1`. */
+  /** Storage partition count to auto-provision on startup. Defaults to `initialPartitions` (`1`) when `replicas === 1`. */
   readonly autoProvisionPartitions?: number;
+  /** Initial partition count for fresh clusters (`1` for single-node, `8` for multi-replica). Never alters an existing manifest. */
+  readonly initialPartitions?: number;
   /** Whether Rivet's multi-worker tablet balancer is enabled. Defaults to `replicas > 1`. */
   readonly storageBalancingEnabled?: boolean;
   /** Milliseconds before the balancer treats a missing worker as lost. Defaults to `600000` (10m). */
   readonly missingWorkerMs?: number;
+  /** Max partitions per CPU core for automatic tablet balancing. Defaults to `1`. */
+  readonly partitionsPerCore?: number;
   /** Explicit log-shard disk budget in bytes for file-system object storage. */
   readonly logShardMaxDiskBytes?: number;
   /** Explicit cold-store disk cache budget in bytes. Defaults to PVC-derived budget (`60%` up to `12GiB` on S3). */
@@ -145,6 +159,8 @@ export interface RivetControlPlaneResourceHandles {
   readonly engines: Enhanced<V1StatefulSetSpec, V1StatefulSetStatus>;
   readonly configure: Enhanced<V1JobSpec, V1JobStatus>;
   readonly nodeEndpoint: string;
+  /** Resolved initial partition target for fresh cluster provisioning (`1` for single-node, `8` by default for multi-replica). */
+  readonly initialPartitions: number;
 }
 
 /** ArkType spec schema for the single-node file-system `rivetControlPlane` RGD. */

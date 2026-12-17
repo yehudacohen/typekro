@@ -30,6 +30,16 @@ export const RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES = 256 * 1024 * 1024;
 /** Default missing-worker grace period before tablet rebalancing evicts a worker (10m). */
 export const RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS = 600_000;
 
+// Economical fresh multi-replica cluster partition count: 8 partitions yields 4x lower
+// baseline S3 cold-store request volume than 32 while distributing load across 3+ replicas.
+// Existing clusters keep their existing manifest partition count untouched.
+
+/** Default initial partition count when provisioning a fresh multi-replica cluster. */
+export const RIVET_DEFAULT_INITIAL_PARTITIONS = 8;
+
+/** Default per-core partition cap for Rivet's automatic tablet balancer. */
+export const RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE = 1;
+
 // Strictly below `system-cluster-critical` (2,000,000,000) so it never preempts
 // CoreDNS/Karpenter/CSI controllers, while preempting ordinary priority-0
 // stateless pods off a volume-pinned AZ node during restarts.
@@ -126,7 +136,6 @@ export const RIVET_S3_COLD_STORE_DEFAULTS = [
   { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_FLUSH', value: 'true' },
   { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_COMPACTION', value: 'true' },
   { name: 'RIVET__STORAGE__MANIFEST_REFRESH_MS', value: '60000' },
-  { name: 'RIVET__STORAGE__BALANCING__PARTITIONS_PER_CORE', value: '1' },
   { name: 'RIVET__STORAGE__MAX_BACKGROUND_COLD_READS', value: '16' },
 ] as const;
 

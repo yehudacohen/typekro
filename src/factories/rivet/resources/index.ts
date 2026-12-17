@@ -1,4 +1,5 @@
 export {
+  buildRivetPartitionProvisionArgs,
   createRivetControlPlaneResources,
   rivetS3ColdStoreDiskCacheBytes,
   rivetStorageDiskBudgets,

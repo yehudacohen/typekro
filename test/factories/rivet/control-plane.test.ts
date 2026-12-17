@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import { ValidationError } from '../../../src/core/errors.js';
 import {
+  buildRivetPartitionProvisionArgs,
   createRivetControlPlaneResources,
   RIVET_API_PORT,
   RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS,
+  RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE,
   RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES,
   RIVET_DEFAULT_ENGINE_IMAGE,
+  RIVET_DEFAULT_INITIAL_PARTITIONS,
   RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES,
   RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES,
   RIVET_DEFAULT_PRIORITY_CLASS_NAME,
@@ -38,6 +41,44 @@ describe('typekro/rivet control plane', () => {
     expect(RIVET_PEER_PORT).toBe(6421);
     expect(RIVET_DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS).toBe(660);
     expect(RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS).toBe(600_000);
+    expect(RIVET_DEFAULT_INITIAL_PARTITIONS).toBe(8);
+    expect(RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE).toBe(1);
+  });
+
+  it('builds fresh-cluster partition provision CLI args defaulting to 8 partitions', () => {
+    expect(buildRivetPartitionProvisionArgs({ workers: ['worker-0', 'worker-1', 'worker-2'] })).toEqual([
+      'storage',
+      'partition',
+      'provision',
+      '--partitions',
+      '8',
+      '--workers',
+      'worker-0',
+      'worker-1',
+      'worker-2',
+    ]);
+    expect(
+      buildRivetPartitionProvisionArgs({
+        partitions: 16,
+        concurrency: 8,
+        workers: ['w0', 'w1'],
+      })
+    ).toEqual([
+      'storage',
+      'partition',
+      'provision',
+      '--partitions',
+      '16',
+      '--concurrency',
+      '8',
+      '--workers',
+      'w0',
+      'w1',
+    ]);
+    expect(() => buildRivetPartitionProvisionArgs({ workers: [] })).toThrow(/at least one worker/u);
+    expect(() => buildRivetPartitionProvisionArgs({ partitions: 0, workers: ['w0'] })).toThrow(
+      /positive integer/u
+    );
   });
 
   it('scales and clamps S3 cold-store local disk cache budgets from PVC size', () => {
@@ -100,6 +141,7 @@ describe('typekro/rivet control plane', () => {
 
     expect(handles.serviceAccount).toBeUndefined();
     expect(handles.disruptionBudget).toBeUndefined();
+    expect(handles.initialPartitions).toBe(1);
     expect(handles.nodeEndpoint).toBe('http://rivet.platform-rivet.svc.cluster.local:6420');
 
     expect(handles.api.spec).toMatchObject({
@@ -372,6 +414,7 @@ describe('typekro/rivet control plane', () => {
         },
         { name: 'RIVET__STORAGE__BALANCING__ENABLED', value: 'true' },
         { name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS', value: '600000' },
+        { name: 'RIVET__STORAGE__BALANCING__PARTITIONS_PER_CORE', value: '1' },
         {
           name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
           value: String(12 * 1024 * 1024 * 1024),
@@ -388,27 +431,35 @@ describe('typekro/rivet control plane', () => {
     expect(envNames).not.toContain('RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH');
     expect(envNames).not.toContain('RIVET__STORAGE__AUTO_PROVISION_PARTITIONS');
     expect(envNames).not.toContain('RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES');
+    expect(handles.initialPartitions).toBe(8);
     expect(envNames.some((name) => /ACCESS_KEY|SECRET/u.test(name))).toBe(false);
   });
 
-  it('allows overriding missingWorkerMs and coldStoreDiskCacheBytes on S3 clusters', () => {
+  it('allows overriding missingWorkerMs, partitionsPerCore, initialPartitions, and coldStoreDiskCacheBytes on S3 clusters', () => {
     const handles = createRivetControlPlaneResources({
       name: 'rivet',
       namespace: 'platform-rivet',
       replicas: 3,
       diskSize: '20Gi',
       missingWorkerMs: 900_000,
+      partitionsPerCore: 2,
+      initialPartitions: 12,
       coldStoreDiskCacheBytes: 1024 * 1024 * 1024,
       objectStorage: { kind: 's3', bucket: 'example-rivet', region: 'us-east-1' },
       namespacePools: [{ namespace: 'default', pools: ['actors'] }],
     });
+    expect(handles.initialPartitions).toBe(12);
     const env = handles.engines.spec.template.spec?.containers[0]?.env ?? [];
     expect(env).toEqual(
       expect.arrayContaining([
         { name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS', value: '900000' },
+        { name: 'RIVET__STORAGE__BALANCING__PARTITIONS_PER_CORE', value: '2' },
         { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES', value: String(1024 * 1024 * 1024) },
       ])
     );
+    expect(
+      env.filter((entry) => entry.name === 'RIVET__STORAGE__BALANCING__PARTITIONS_PER_CORE')
+    ).toHaveLength(1);
   });
 
   it('supports custom spreadTopologyKey and createServiceAccount: false', () => {
@@ -540,6 +591,20 @@ describe('typekro/rivet control plane', () => {
         missingWorkerMs: 0,
       })
     ).toThrow(/missingWorkerMs/u);
+
+    expect(() =>
+      createRivetControlPlaneResources({
+        ...base,
+        partitionsPerCore: 0,
+      })
+    ).toThrow(/partitionsPerCore/u);
+
+    expect(() =>
+      createRivetControlPlaneResources({
+        ...base,
+        initialPartitions: 0,
+      })
+    ).toThrow(/initialPartitions/u);
 
     expect(() =>
       createRivetControlPlaneResources({
