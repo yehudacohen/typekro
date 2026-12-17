@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   received, the elapsed time and the peer address when the runtime reports it. The `stall` property
   carries the same fields. Bun does not report socket connect events, so there every stall before
   the headers is `awaiting-headers`. Each hedged read also logs which stall sent its second copy.
+  (#328)
 
 ### Fixed
 
@@ -27,12 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its complete body wins, the loser's socket is destroyed, both share the read budget, and a body
   that keeps arriving, however slowly, is never duplicated. A read sends at most one extra copy.
   Writes, deletes and watches are never duplicated. `readBodyIdleHedgeDelay: 0` turns it off.
+  (#328)
 - **Drift checks no longer build a new Kubernetes client, and run API discovery again, for every
   check.** The Alchemy drift check, terminating-identity wait and singleton drift check now share
   one client per effective kubeconfig for the life of the process, which halves their requests.
   The kubeconfig is still loaded on every check and the client is chosen by a fingerprint of the
   selected context, cluster and user entry, inline credentials included, so a rotated token,
-  another context or a `server` override gets a new client.
+  another context or a `server` override gets a new client. (#328)
 
 ## [0.52.0] - 2026-12-17
 
