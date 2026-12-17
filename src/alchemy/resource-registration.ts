@@ -14,7 +14,7 @@
  * alchemy-version-agnostic and reused verbatim; only the registration glue changed.
  */
 
-import type { KubeConfig, KubernetesObject } from '@kubernetes/client-node';
+import type { KubeConfig, KubernetesObject, KubernetesObjectApi } from '@kubernetes/client-node';
 import * as Diff from 'alchemy/Diff';
 import type { Input } from 'alchemy/Input';
 import * as Output from 'alchemy/Output';
@@ -54,7 +54,9 @@ import {
   singletonDriftVerdict,
 } from '../core/deployment/singleton-owner-drift.js';
 import { ensureError, TypeKroError } from '../core/errors.js';
+import { createKubernetesObjectApiWithDiscovery } from '../core/kubernetes/bun-api-client.js';
 import { createKubernetesClientProvider } from '../core/kubernetes/client-provider.js';
+import { SharedApiDiscovery } from '../core/kubernetes/discovery-cache.js';
 import { isNotFoundError as isHttpNotFoundError } from '../core/kubernetes/errors.js';
 import {
   createBunCompatibleCustomObjectsApi,
@@ -870,6 +872,40 @@ function _identityLabel(identity: KubernetesResource): string {
   );
 }
 
+/**
+ * API discovery the provider's repeated reads share: one discovery map per cluster and context,
+ * for the life of the process.
+ *
+ * WHY: a drift check runs for every resource of every converge, and each builds a new client. A
+ * new client knows no API discovery, so each check made two requests — a discovery GET, then the
+ * object GET — and under Bun each on a fresh connection, doubling the chance of landing on a
+ * connection that stalls. With shared discovery each kind is resolved once.
+ *
+ * ONLY discovery is shared. Every check still loads the kubeconfig and builds its own KubeConfig
+ * and client, so credentials behave exactly as before: an exec plugin runs for the new KubeConfig,
+ * a token file or a re-rendered kubeconfig is read again. See {@link SharedApiDiscovery}.
+ */
+const sharedDiscovery = new SharedApiDiscovery();
+
+/** A client for this handler's current kubeconfig, seeded with the shared discovery. */
+function _readClient<T extends Enhanced<unknown, unknown>>(
+  props: TypeKroResourceProps<T>,
+  phase: string
+): { readonly kubeConfig: KubeConfig; readonly objectApi: KubernetesObjectApi } {
+  const kubeConfig = _createClientProvider(props, phase);
+  const objectApi = createKubernetesObjectApiWithDiscovery(
+    kubeConfig,
+    props.options?.httpTimeouts,
+    sharedDiscovery.forKubeConfig(kubeConfig)
+  );
+  return { kubeConfig, objectApi };
+}
+
+/** @internal Shared-discovery regression helpers. */
+export const readClientForTest = _readClient;
+/** @internal */
+export const clearSharedDiscoveryForTest = (): void => sharedDiscovery.clear();
+
 function identityReader(
   props: TypeKroResourceProps<Enhanced<unknown, unknown>>,
   reader: KroResourceIdentityReader | undefined,
@@ -877,14 +913,8 @@ function identityReader(
   abortSignal?: AbortSignal
 ): KroResourceIdentityReader {
   if (reader) return _boundClusterCalls(reader, props, phase, abortSignal);
-  const provider = _createClientProvider(props, phase);
-  const api = _boundClusterCalls(
-    createBunCompatibleKubernetesObjectApi(provider, props.options?.httpTimeouts),
-    props,
-    phase,
-    abortSignal,
-    provider
-  );
+  const { kubeConfig, objectApi } = _readClient(props, phase);
+  const api = _boundClusterCalls(objectApi, props, phase, abortSignal, kubeConfig);
   return {
     read: async (resource: KubernetesResource) =>
       (await api.read(resource as Parameters<typeof api.read>[0])) as KubernetesResource,
@@ -1449,14 +1479,10 @@ function _singletonDriftApi<T extends Enhanced<unknown, unknown>>(
 ): { read(spec: unknown): Promise<unknown> } {
   const phase = 'singleton-drift-check';
   if (injected) return _boundClusterCalls(injected, props, phase, abortSignal);
-  const kc = _createClientProvider(props, phase);
-  return _boundClusterCalls(
-    createBunCompatibleKubernetesObjectApi(kc, props.options?.httpTimeouts),
-    props,
-    phase,
-    abortSignal,
-    kc
-  ) as { read(spec: unknown): Promise<unknown> };
+  const { kubeConfig, objectApi } = _readClient(props, phase);
+  return _boundClusterCalls(objectApi, props, phase, abortSignal, kubeConfig) as {
+    read(spec: unknown): Promise<unknown>;
+  };
 }
 
 /** Check fingerprinted singleton owners before deploy. A structured HTTP 404 permits creation. */

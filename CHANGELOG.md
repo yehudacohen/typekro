@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Request timeouts say where the request stalled.** Under Bun, a request that runs out of budget
+  now fails with a `RequestTimeoutError` whose message and warning log line give the phase it
+  stalled in (`connect`, `tls`, `request-write`, `awaiting-headers` or `body`), the response bytes
+  received, the elapsed time and the peer address when the runtime reports it. The `stall` property
+  carries the same fields; `TransportTimeoutError`, `RequestStallDiagnostics` and `RequestPhase`
+  are exported from `typekro/advanced`. Bun does not report socket connect events, so there every
+  stall before the headers is `awaiting-headers`. Each hedged read also logs which stall sent its
+  second copy. (#328)
+
+### Changed
+
+- **`readHedgeDelay: 0` no longer turns read hedging off by itself.** It now disables only the
+  hedge for a read with no response headers. The new body-idle hedge has its own switch,
+  `readBodyIdleHedgeDelay`, so set both to `0` to turn hedging off entirely. Neither hedge sends a
+  second copy when less than a second (or a tenth of the read budget, if smaller) is left. (#328)
+
+### Fixed
+
+- **A read whose response body stalled after the headers arrived failed after its full 30-second
+  budget.** The read hedge from #292 stopped once the response headers arrived, so a connection
+  that delivered the headers and then never finished the body sat out the whole budget. This was
+  seen in a CI converge against a managed Kubernetes endpoint over the internet. The Bun HTTP
+  client now also sends a second copy of a GET or LIST on a new connection when the body receives
+  no bytes for `httpTimeouts.readBodyIdleHedgeDelay` (default 5 seconds). The first copy to deliver
+  its complete body wins, the loser's socket is destroyed, both share the read budget, and a body
+  that keeps arriving, however slowly, is never duplicated. A read sends at most one extra copy.
+  Writes, deletes and watches are never duplicated. `readBodyIdleHedgeDelay: 0` turns it off.
+  (#328)
+- **Drift checks no longer run API discovery again for every check.** The Alchemy drift check,
+  terminating-identity wait and singleton drift check build a fresh client per check, as before,
+  but now share API discovery per cluster and context for the life of the process, which halves
+  their requests. Only discovery is shared, never a client or credentials: a rotated token, an exec
+  plugin minting a new token per run, or a rewritten token file is used on the next check. A kind
+  missing from the shared discovery is discovered again, a discovery answer without a `resources`
+  list is never kept, and the shared discovery is renewed every 5 minutes. (#328)
+
 ## [0.52.0] - 2026-12-17
 
 ### Added

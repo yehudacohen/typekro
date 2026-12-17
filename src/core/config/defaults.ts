@@ -35,6 +35,13 @@ export const DEFAULT_HTTP_READ_TIMEOUT = 30_000;
  */
 export const DEFAULT_HTTP_READ_HEDGE_DELAY = 10_000;
 
+/**
+ * How long a read's response body may go without a single byte, after the headers arrived, before
+ * a second copy is sent on a new connection (5 seconds). Idle means no bytes at all: a slow body
+ * that keeps arriving never triggers it.
+ */
+export const DEFAULT_HTTP_READ_BODY_IDLE_HEDGE_DELAY = 5_000;
+
 /** Default timeout for cluster readiness checks (30 seconds) */
 export const DEFAULT_CLUSTER_READY_TIMEOUT = 30_000;
 

@@ -22,6 +22,7 @@ import type {
 import { from, type Observable } from '@kubernetes/client-node/dist/gen/rxjsStub.js';
 import {
   DEFAULT_HTTP_DELETE_TIMEOUT,
+  DEFAULT_HTTP_READ_BODY_IDLE_HEDGE_DELAY,
   DEFAULT_HTTP_READ_HEDGE_DELAY,
   DEFAULT_HTTP_READ_TIMEOUT,
   DEFAULT_HTTP_WATCH_TIMEOUT,
@@ -90,9 +91,124 @@ export interface HttpTimeoutConfig {
    * A read that is merely slow (a large LIST) costs one duplicate request and returns as fast as
    * before. Writes and deletes are never duplicated.
    *
-   * @default 10000 (10 seconds). `0`, or any value not below `default`, disables it.
+   * This covers only a stall BEFORE the headers. A body that stalls after them is covered by
+   * {@link readBodyIdleHedgeDelay}, so `readHedgeDelay: 0` alone does not turn hedging off: set
+   * both to `0` for that.
+   *
+   * No second copy is sent when less than a second (or a tenth of the read budget, if that is
+   * smaller) is left: it could not complete in time.
+   *
+   * @default 10000 (10 seconds). `0`, or any value not below `default`, disables this hedge.
    */
   readHedgeDelay?: number;
+
+  /**
+   * How long a read's response body may go without receiving a single byte, AFTER its headers
+   * arrived, before a second copy of the read is sent on a new connection. As with
+   * {@link readHedgeDelay} the first copy keeps running, the first copy to deliver its COMPLETE
+   * body wins and the other is torn down, and both share the read's `default` budget.
+   *
+   * This rides out a connection whose response stalls part-way: the headers land and the body
+   * never finishes, which otherwise costs the whole read budget. Idle means no bytes at all — a
+   * large or slow body that keeps arriving never triggers it. At most one extra copy is sent per
+   * read, whichever of the two hedges fires first. Writes, deletes and watches are never
+   * duplicated.
+   *
+   * No second copy is sent when less than a second (or a tenth of the read budget, if that is
+   * smaller) is left: it could not complete in time.
+   *
+   * @default 5000 (5 seconds). `0`, or any value not below `default`, disables this hedge.
+   */
+  readBodyIdleHedgeDelay?: number;
+}
+
+/**
+ * Where a request was when it stalled.
+ *
+ * - `connect`: the TCP connection had not been established.
+ * - `tls`: connected, but the TLS handshake had not completed.
+ * - `request-write`: connected, but the request had not been fully written.
+ * - `awaiting-headers`: the request was sent and no response headers had arrived. A runtime that
+ *   does not report socket connect events (Bun's `node:http`) reports every stall before the
+ *   headers as this phase, since it cannot tell the earlier ones apart.
+ * - `body`: the headers arrived and the body had not completed.
+ */
+export type RequestPhase = 'connect' | 'tls' | 'request-write' | 'awaiting-headers' | 'body';
+
+/** What the transport saw of a request that ran out of time. */
+export interface RequestStallDiagnostics {
+  /** The phase the request was in when its budget ran out. */
+  readonly phase: RequestPhase;
+  /** Response body bytes received before the budget ran out. */
+  readonly bytesReceived: number;
+  /** How long the request ran on its connection, in milliseconds. */
+  readonly elapsedMs: number;
+  /** The peer's address (`socket.remoteAddress`), when the runtime reports it. */
+  readonly remoteAddress?: string | undefined;
+  /** The peer's port (`socket.remotePort`), when the runtime reports it. */
+  readonly remotePort?: number | undefined;
+}
+
+/**
+ * A request timeout raised by the Bun transport's own timer, with where the request stalled.
+ *
+ * It is a {@link RequestTimeoutError} with the same `name`, message prefix and `timeoutMs` (the
+ * full budget) as before, so every caller and classifier keeps treating it exactly as it did. The
+ * message adds one line with the {@link RequestStallDiagnostics}, and `stall` carries them for code.
+ */
+export class TransportTimeoutError extends RequestTimeoutError {
+  /** Where the request was when its budget ran out. */
+  readonly stall: RequestStallDiagnostics;
+  constructor(message: string, timeoutMs: number, stall: RequestStallDiagnostics) {
+    super(message, timeoutMs);
+    this.stall = stall;
+  }
+}
+
+/** One line describing a stalled request, for the timeout error and the warning log. */
+export function describeRequestStall(stall: RequestStallDiagnostics): string {
+  const remote =
+    stall.remoteAddress !== undefined
+      ? `${stall.remoteAddress}${stall.remotePort !== undefined ? `:${stall.remotePort}` : ''}`
+      : 'unknown';
+  return (
+    `phase=${stall.phase} bytesReceived=${stall.bytesReceived} ` +
+    `elapsedMs=${stall.elapsedMs} remote=${remote}`
+  );
+}
+
+/**
+ * What one request has done so far on its connection. Updated from the request's socket and
+ * response events; {@link requestPhase} reads it when the budget runs out.
+ */
+export interface RequestProgress {
+  /** The request goes over TLS, so a `tls` phase exists. */
+  readonly tls: boolean;
+  /**
+   * The runtime reports the socket's `connect` (and `secureConnect`) events. Node does; Bun's
+   * `node:http` hands over a socket that never emits them, so the phases before the headers
+   * cannot be told apart there.
+   */
+  connectionEventsReported: boolean;
+  connected: boolean;
+  secured: boolean;
+  /** The request (headers and body) was fully handed to the connection. */
+  written: boolean;
+  /** The response headers arrived. */
+  responseStarted: boolean;
+  bytesReceived: number;
+  remoteAddress?: string | undefined;
+  remotePort?: number | undefined;
+}
+
+/** The phase a request is in, from what its connection has reported so far. */
+export function requestPhase(progress: RequestProgress): RequestPhase {
+  if (progress.responseStarted) return 'body';
+  if (!progress.connectionEventsReported) return 'awaiting-headers';
+  if (!progress.connected) return 'connect';
+  if (progress.tls && !progress.secured) return 'tls';
+  if (!progress.written) return 'request-write';
+  return 'awaiting-headers';
 }
 
 /** TLS options KubeConfig puts on `https.RequestOptions` in `applyToHTTPSOptions`. */
@@ -281,6 +397,7 @@ const DEFAULT_TIMEOUTS: Required<HttpTimeoutConfig> = {
   update: DEFAULT_HTTP_WRITE_TIMEOUT, // 2 minutes - write operations with webhooks
   delete: DEFAULT_HTTP_DELETE_TIMEOUT, // 3 minutes - may need to wait for finalizers
   readHedgeDelay: DEFAULT_HTTP_READ_HEDGE_DELAY, // 10 seconds - second copy of a stalled read
+  readBodyIdleHedgeDelay: DEFAULT_HTTP_READ_BODY_IDLE_HEDGE_DELAY, // 5 seconds - body stopped flowing
 };
 
 /** Per-attempt controls for {@link BunCompatibleHttpLibrary}'s request. */
@@ -289,6 +406,30 @@ interface RequestAttempt {
   readonly cancel?: AbortSignal;
   /** Called once, when the response headers arrive. */
   readonly onResponseStart?: () => void;
+  /** Called for every chunk of the response body, with its size in bytes. */
+  readonly onBodyProgress?: (bytes: number) => void;
+  /** Which copy of a hedged read this is, for the timeout warning. */
+  readonly copy?: 'first' | 'second';
+}
+
+/**
+ * The least budget a second copy must have left to be worth sending: 1 second, or a tenth of the
+ * read budget when that is smaller (so short test budgets still hedge). With less, the copy could
+ * not complete before the deadline and would only add load.
+ */
+function hedgeRemainingFloorMs(budgetMs: number): number {
+  return Math.min(1_000, budgetMs / 10);
+}
+
+/** Why a hedged read sent its second copy. */
+type HedgeKind = 'no-headers' | 'body-idle';
+
+/** When a read sends a second copy. An undefined delay turns that hedge off. */
+interface HedgePolicy {
+  /** No response headers after this long. */
+  readonly headersDelayMs: number | undefined;
+  /** Headers arrived, then no body bytes for this long. */
+  readonly bodyIdleDelayMs: number | undefined;
 }
 
 /** Rejection of a read copy that lost the race to another copy. Never reaches a caller. */
@@ -342,6 +483,7 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
         update: `${this.timeouts.update}ms`,
         delete: `${this.timeouts.delete}ms`,
         readHedgeDelay: `${this.timeouts.readHedgeDelay}ms`,
+        readBodyIdleHedgeDelay: `${this.timeouts.readBodyIdleHedgeDelay}ms`,
       });
     }
   }
@@ -437,33 +579,46 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
 
     const deadline: RequestDeadline = { budgetMs, remainingMs };
     const upperMethod = method.toUpperCase();
-    const hedgeDelayMs = this.timeouts.readHedgeDelay;
     const idempotentRead = upperMethod === 'GET' || upperMethod === 'HEAD';
-    if (idempotentRead && hedgeDelayMs > 0 && hedgeDelayMs < remainingMs) {
-      return this.sendHedged(request, upperMethod, tls, signal, deadline, hedgeDelayMs);
+    // A delay of 0, or one the budget would expire before, turns that hedge off.
+    const enabled = (delayMs: number) =>
+      delayMs > 0 && delayMs < remainingMs ? delayMs : undefined;
+    const policy: HedgePolicy = {
+      headersDelayMs: enabled(this.timeouts.readHedgeDelay),
+      bodyIdleDelayMs: enabled(this.timeouts.readBodyIdleHedgeDelay),
+    };
+    if (idempotentRead && (policy.headersDelayMs || policy.bodyIdleDelayMs)) {
+      return this.sendHedged(request, upperMethod, tls, signal, deadline, policy);
     }
     return this.makeRequest(request, tls, signal, deadline);
   }
 
   /**
-   * Send a read, and if no response headers have arrived after `hedgeDelayMs`, send a second copy
-   * on a new connection while the first keeps waiting. The first complete response wins and the
-   * other copy is torn down.
+   * Send a read, and send a second copy on a new connection when the first one stalls, while the
+   * first keeps running. The first copy to deliver its COMPLETE response wins and the other is torn
+   * down (its socket destroyed). Two stalls trigger the second copy, whichever comes first:
+   *
+   * - no response headers after `policy.headersDelayMs` (`readHedgeDelay`);
+   * - headers arrived, then no body bytes for `policy.bodyIdleDelayMs` (`readBodyIdleHedgeDelay`).
+   *   The idle clock restarts on every chunk, so a large or slow body that keeps arriving never
+   *   triggers it: only a body that has stopped moving does.
    *
    * WHY: every request here opens its own connection (see `agent: false` below), and once in a
-   * while a fresh connection stalls before the server answers — the handshake or the request is
-   * lost somewhere on the path, the API server never sees it, and the read hangs for its whole
-   * budget although the same read on another connection returns in well under a second. Waiting
-   * out the budget turned one lost packet into a failed fail-closed gate. A second copy on a new
-   * connection takes a new path, and since a read changes nothing, sending it twice is safe.
+   * while a fresh connection stalls — before the server answers (the handshake or the request is
+   * lost on the path), or after the headers arrived with the body never completing — and the read
+   * hangs for its whole budget although the same read on another connection returns in well under
+   * a second. Waiting out the budget turned one lost packet into a failed fail-closed gate. A second
+   * copy on a new connection takes a new path, and since a read changes nothing, sending it twice
+   * is safe. Clearing the hedge when the headers arrived (as the first version did) left the body
+   * stall uncovered: the read still sat out its budget.
    *
-   * BOUNDS: at most one extra copy. Both copies reuse the already-resolved TLS/auth options and
-   * share what is left of the request's budget (`deadline.remainingMs`), so the read still settles
-   * within `deadline.budgetMs` and never re-runs credential providers. A failure before the second
-   * copy exists is returned at once — refused, reset, TLS, abort — because it is an answer, not a
-   * stall. Once both exist, the read fails only when both have, and with the FIRST copy's error,
-   * so callers keep seeing the same error shapes (a request timeout with the full budget) they did
-   * without the second copy.
+   * BOUNDS: at most one extra copy per read. Both copies reuse the already-resolved TLS/auth options
+   * and share what is left of the request's budget (`deadline.remainingMs`), so the read still
+   * settles within `deadline.budgetMs` and never re-runs credential providers. A failure before the
+   * second copy exists is returned at once — refused, reset, TLS, abort — because it is an answer,
+   * not a stall. Once both exist, the read fails only when both have, and with the FIRST copy's
+   * error, so callers keep seeing the same error shapes (a request timeout with the full budget)
+   * they did without the second copy.
    */
   private sendHedged(
     request: RequestContext,
@@ -471,7 +626,7 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
     tls: AgentTlsOptions,
     signal: AbortSignal | undefined,
     deadline: RequestDeadline,
-    hedgeDelayMs: number
+    policy: HedgePolicy
   ): Promise<ResponseContext> {
     return new Promise((resolve, reject) => {
       const path = new URL(request.getUrl()).pathname;
@@ -480,6 +635,10 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
       const errors: unknown[] = [];
       let inFlight = 0;
       let settled = false;
+      let hedged: HedgeKind | undefined;
+      // The first copy's body progress, for the idle clock and the warning.
+      let firstCopyBytes = 0;
+      let firstCopyLastProgressAt = issuedAt;
       let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
       const clearHedgeTimer = () => {
         if (hedgeTimer) {
@@ -496,10 +655,65 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
         outcome();
       };
 
-      const launch = (copy: number, remainingMs: number): void => {
+      const sendSecondCopy = (kind: HedgeKind): void => {
+        hedgeTimer = undefined;
+        const elapsedMs = Date.now() - issuedAt;
+        const remainingMs = deadline.remainingMs - elapsedMs;
+        if (settled || hedged || signal?.aborted) return;
+        if (remainingMs < hedgeRemainingFloorMs(deadline.budgetMs)) {
+          this.logger.debug(
+            `${method} ${path}: ${kind} stall, but only ${remainingMs}ms of budget left — no second copy`,
+            { method, path, hedge: kind, elapsedMs, remainingMs }
+          );
+          return;
+        }
+        hedged = kind;
+        const meta = { method, path, hedge: kind, elapsedMs, remainingMs };
+        if (kind === 'no-headers') {
+          this.logger.warn(
+            `${method} ${path}: no response headers after ${policy.headersDelayMs}ms — sending a second copy on a new connection`,
+            { ...meta, hedgeDelayMs: policy.headersDelayMs }
+          );
+        } else {
+          this.logger.warn(
+            `${method} ${path}: the response body stalled (no bytes for ${policy.bodyIdleDelayMs}ms after ${firstCopyBytes} bytes) — sending a second copy on a new connection`,
+            { ...meta, bodyIdleHedgeDelayMs: policy.bodyIdleDelayMs, bytesReceived: firstCopyBytes }
+          );
+        }
+        launch(1, remainingMs);
+      };
+
+      // One timer for the idle clock, not one per chunk: when it fires it checks how long the body
+      // has really been idle, and waits out the rest if a chunk arrived in the meantime.
+      const armBodyIdleHedge = (idleDelayMs: number, waitMs: number): void => {
+        hedgeTimer = setTimeout(() => {
+          const idleForMs = Date.now() - firstCopyLastProgressAt;
+          if (idleForMs < idleDelayMs) {
+            armBodyIdleHedge(idleDelayMs, idleDelayMs - idleForMs);
+            return;
+          }
+          sendSecondCopy('body-idle');
+        }, waitMs);
+      };
+
+      const launch = (copy: 0 | 1, remainingMs: number): void => {
         const cancel = new AbortController();
         cancels.push(cancel);
         inFlight++;
+        const firstCopyHooks: RequestAttempt = {
+          onResponseStart: () => {
+            // The headers arrived in time: the no-headers hedge is not needed. The body-idle hedge
+            // takes over until the body completes.
+            clearHedgeTimer();
+            firstCopyLastProgressAt = Date.now();
+            const idleDelayMs = policy.bodyIdleDelayMs;
+            if (!settled && !hedged && idleDelayMs) armBodyIdleHedge(idleDelayMs, idleDelayMs);
+          },
+          onBodyProgress: (bytes) => {
+            firstCopyBytes += bytes;
+            firstCopyLastProgressAt = Date.now();
+          },
+        };
         this.makeRequest(
           request,
           tls,
@@ -507,22 +721,18 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
           { budgetMs: deadline.budgetMs, remainingMs },
           {
             cancel: cancel.signal,
-            // The original answering in time is the common case: no second copy is needed.
-            ...(copy === 0 ? { onResponseStart: clearHedgeTimer } : {}),
+            copy: copy === 0 ? 'first' : 'second',
+            ...(copy === 0 ? firstCopyHooks : {}),
           }
         ).then(
           (response) => {
-            if (!settled && cancels.length > 1) {
+            if (!settled && hedged) {
+              const elapsedMs = Date.now() - issuedAt;
               this.logger.warn(
                 copy === 0
-                  ? `${method} ${path}: the first request answered after ${Date.now() - issuedAt}ms, ahead of its second copy`
-                  : `${method} ${path}: the second copy answered after ${Date.now() - issuedAt}ms; the first request never answered`,
-                {
-                  method,
-                  path,
-                  elapsedMs: Date.now() - issuedAt,
-                  winner: copy === 0 ? 'first' : 'second',
-                }
+                  ? `${method} ${path}: the first request completed after ${elapsedMs}ms, ahead of its second copy`
+                  : `${method} ${path}: the second copy completed after ${elapsedMs}ms; the first request never completed`,
+                { method, path, elapsedMs, hedge: hedged, winner: copy === 0 ? 'first' : 'second' }
               );
             }
             finish(() => resolve(response));
@@ -536,16 +746,10 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
       };
 
       launch(0, deadline.remainingMs);
-      hedgeTimer = setTimeout(() => {
-        hedgeTimer = undefined;
-        const remainingMs = deadline.remainingMs - (Date.now() - issuedAt);
-        if (settled || signal?.aborted || remainingMs <= 0) return;
-        this.logger.warn(
-          `${method} ${path}: no response after ${hedgeDelayMs}ms — sending a second copy on a new connection`,
-          { method, path, hedgeDelayMs, remainingMs }
-        );
-        launch(1, remainingMs);
-      }, hedgeDelayMs);
+      const headersDelayMs = policy.headersDelayMs;
+      if (headersDelayMs && !settled) {
+        hedgeTimer = setTimeout(() => sendSecondCopy('no-headers'), headersDelayMs);
+      }
     });
   }
 
@@ -570,24 +774,31 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
    * error a caller actually sees. A gate that fails open on ordinary failures must be able to tell
    * this apart from "the object does not exist". See `isRequestTimeoutError`.
    */
-  private requestTimeoutError(method: string, url: URL, budgetMs: number): RequestTimeoutError {
-    return new RequestTimeoutError(
+  private requestTimeoutError(
+    method: string,
+    url: URL,
+    budgetMs: number,
+    stall?: RequestStallDiagnostics
+  ): RequestTimeoutError {
+    const message =
       `HTTP request timeout: ${method} ${url.pathname} timed out after ${budgetMs}ms\n` +
-        `URL: ${url.toString()}\n` +
-        `\n` +
-        `💡 Possible causes:\n` +
-        `  • Kubernetes API server is not responding\n` +
-        `  • Admission webhooks are slow or unavailable\n` +
-        `  • Network connectivity issues\n` +
-        `  • Request is legitimately slow and timeout is too short\n` +
-        `\n` +
-        `✅ Solutions:\n` +
-        `  • Verify Kubernetes API server is running: kubectl cluster-info\n` +
-        `  • Check webhook status: kubectl get validatingwebhookconfigurations\n` +
-        `  • Increase timeout via httpTimeouts option if needed\n` +
-        `  • For watch operations: timeouts are disabled (API server controls via timeoutSeconds)`,
-      budgetMs
-    );
+      (stall ? `Stalled at: ${describeRequestStall(stall)}\n` : '') +
+      `URL: ${url.toString()}\n` +
+      `\n` +
+      `💡 Possible causes:\n` +
+      `  • Kubernetes API server is not responding\n` +
+      `  • Admission webhooks are slow or unavailable\n` +
+      `  • Network connectivity issues\n` +
+      `  • Request is legitimately slow and timeout is too short\n` +
+      `\n` +
+      `✅ Solutions:\n` +
+      `  • Verify Kubernetes API server is running: kubectl cluster-info\n` +
+      `  • Check webhook status: kubectl get validatingwebhookconfigurations\n` +
+      `  • Increase timeout via httpTimeouts option if needed\n` +
+      `  • For watch operations: timeouts are disabled (API server controls via timeoutSeconds)`;
+    return stall
+      ? new TransportTimeoutError(message, budgetMs, stall)
+      : new RequestTimeoutError(message, budgetMs);
   }
 
   /**
@@ -703,6 +914,23 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
       // only means "the exchange ended" while no response has begun; once one has, the response's own
       // terminal events are what tell us whether it completed.
       let responseStarted = false;
+      // What the connection has done so far, so a timeout can say where it stalled.
+      const progress: RequestProgress = {
+        tls: isHttps,
+        connectionEventsReported: false,
+        connected: false,
+        secured: false,
+        written: false,
+        responseStarted: false,
+        bytesReceived: 0,
+      };
+      const recordRemote = (
+        socket: { remoteAddress?: string | undefined; remotePort?: number | undefined } | null
+      ) => {
+        if (socket?.remoteAddress === undefined) return;
+        progress.remoteAddress = socket.remoteAddress;
+        progress.remotePort = socket.remotePort;
+      };
       // The elapsed time, not the budget: a premature close happens with budget to spare, and the
       // error must not read as "the deadline was reached". See {@link PrematureCloseError}.
       const issuedAt = Date.now();
@@ -713,11 +941,15 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
 
       const req = httpModule.request(options, (res) => {
         responseStarted = true;
+        progress.responseStarted = true;
+        recordRemote(res.socket);
         attempt.onResponseStart?.();
         const chunks: Buffer[] = [];
 
         res.on('data', (chunk: Buffer) => {
           chunks.push(chunk);
+          progress.bytesReceived += chunk.length;
+          attempt.onBodyProgress?.(chunk.length);
         });
 
         // The socket died with the body half-delivered. Unhandled, these leave the promise pending
@@ -777,6 +1009,31 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
         // Bun can keep its HTTP client thread around after requests complete unless
         // the socket is explicitly detached from the event loop.
         socket.unref();
+        // Phase tracking. A socket that is still connecting will report `connect` (and, over TLS,
+        // `secureConnect`); one that already has a peer is connected. Bun's socket reports neither,
+        // so there the phases before the headers stay indistinguishable (see `requestPhase`). The
+        // socket lives only as long as this request (`agent: false`), so the listeners do too.
+        if (socket.connecting) {
+          progress.connectionEventsReported = true;
+          socket.once('connect', () => {
+            progress.connected = true;
+            recordRemote(socket);
+          });
+          if (isHttps) {
+            socket.once('secureConnect', () => {
+              progress.secured = true;
+            });
+          }
+        } else if (socket.remoteAddress !== undefined) {
+          progress.connectionEventsReported = true;
+          progress.connected = true;
+          progress.secured = true;
+          recordRemote(socket);
+        }
+      });
+
+      req.on('finish', () => {
+        progress.written = true;
       });
 
       // ⭐ SET HTTP REQUEST TIMEOUT (skip for watch operations)
@@ -787,10 +1044,27 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
       // Watch operations are handled by the API server via timeoutSeconds parameter
       if (deadline) {
         timeoutId = setTimeout(() => {
+          const stall: RequestStallDiagnostics = {
+            phase: requestPhase(progress),
+            bytesReceived: progress.bytesReceived,
+            elapsedMs: Date.now() - issuedAt,
+            remoteAddress: progress.remoteAddress,
+            remotePort: progress.remotePort,
+          };
+          this.logger.warn(
+            `${method} ${url.pathname}: timed out after ${deadline.budgetMs}ms — ${describeRequestStall(stall)}`,
+            {
+              method,
+              path: url.pathname,
+              budgetMs: deadline.budgetMs,
+              ...stall,
+              ...(attempt.copy ? { copy: attempt.copy } : {}),
+            }
+          );
           // Settle BEFORE tearing the socket down: `req.destroy()` emits 'error'/'close', and the
           // caller must see the timeout — not the ECONNRESET our own abort produced. The latch makes
           // that teardown a no-op.
-          settle(() => reject(this.requestTimeoutError(method, url, deadline.budgetMs)));
+          settle(() => reject(this.requestTimeoutError(method, url, deadline.budgetMs, stall)));
           req.destroy();
         }, deadline.remainingMs);
 
