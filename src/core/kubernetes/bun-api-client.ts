@@ -36,9 +36,9 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type * as k8s from '@kubernetes/client-node';
-import type { RequestContext } from '@kubernetes/client-node/dist/gen/http/http.js';
 import type { AuthMethodsConfiguration } from '@kubernetes/client-node/dist/gen/auth/auth.js';
 import type { Configuration } from '@kubernetes/client-node/dist/gen/configuration.js';
+import type { RequestContext } from '@kubernetes/client-node/dist/gen/http/http.js';
 import { KubernetesClientError } from '../errors.js';
 import { getComponentLogger } from '../logging/index.js';
 import {
@@ -324,6 +324,27 @@ export function createBunCompatibleKubernetesObjectApi(
   kubeConfig: k8s.KubeConfig,
   timeoutConfig?: HttpTimeoutConfig
 ): k8s.KubernetesObjectApi {
+  return createKubernetesObjectApiWithDiscovery(kubeConfig, timeoutConfig, undefined);
+}
+
+/**
+ * API discovery results (`GET /apis/<group>/<version>`), keyed by `apiVersion`: the map a
+ * `KubernetesObjectApi` resolves REST paths from. Holds no credentials.
+ */
+export type ApiDiscoveryCache = Record<string, k8s.V1APIResourceList>;
+
+/**
+ * {@link createBunCompatibleKubernetesObjectApi}, with the client's discovery results kept in
+ * `discovery` instead of a map of its own, so several short-lived clients for the same cluster
+ * resolve each kind once. Only discovery is shared: the client, its KubeConfig and every credential
+ * stay the caller's own. A kind missing from the shared map is discovered again (client-node
+ * re-fetches its `apiVersion` on a miss), so a CRD added later is still found.
+ */
+export function createKubernetesObjectApiWithDiscovery(
+  kubeConfig: k8s.KubeConfig,
+  timeoutConfig: HttpTimeoutConfig | undefined,
+  discovery: ApiDiscoveryCache | undefined
+): k8s.KubernetesObjectApi {
   // The SDK's generated CRD model silently drops Kubernetes wire fields such
   // as `enum` and `x-kubernetes-validations`. SDK 1.4 removed the virtual
   // serialization-type hook, so preserve the raw CRD at the request boundary.
@@ -344,6 +365,15 @@ export function createBunCompatibleKubernetesObjectApi(
 
     configureDefaultNamespace(config: k8s.KubeConfig): void {
       this.setDefaultNamespace(config);
+    }
+
+    /**
+     * Keep discovery results in `shared` from now on. client-node declares the map `protected`
+     * and writes each discovery response into it by `apiVersion`, so adopting the same object in
+     * several clients shares their discovery and nothing else.
+     */
+    useDiscoveryCache(shared: ApiDiscoveryCache): void {
+      this.apiVersionResourceCache = shared;
     }
 
     private withRawCrd<T>(
@@ -484,6 +514,7 @@ export function createBunCompatibleKubernetesObjectApi(
   if (!isBunRuntime()) {
     const client = kubeConfig.makeApiClient(SchemaPreservingKubernetesObjectApi);
     client.configureDefaultNamespace(kubeConfig);
+    if (discovery) client.useDiscoveryCache(discovery);
     return client;
   }
 
@@ -512,5 +543,6 @@ export function createBunCompatibleKubernetesObjectApi(
 
   const client = new SchemaPreservingKubernetesObjectApi(config);
   client.configureDefaultNamespace(kubeConfig);
+  if (discovery) client.useDiscoveryCache(discovery);
   return client;
 }

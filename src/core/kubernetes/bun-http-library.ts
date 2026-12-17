@@ -91,7 +91,14 @@ export interface HttpTimeoutConfig {
    * A read that is merely slow (a large LIST) costs one duplicate request and returns as fast as
    * before. Writes and deletes are never duplicated.
    *
-   * @default 10000 (10 seconds). `0`, or any value not below `default`, disables it.
+   * This covers only a stall BEFORE the headers. A body that stalls after them is covered by
+   * {@link readBodyIdleHedgeDelay}, so `readHedgeDelay: 0` alone does not turn hedging off: set
+   * both to `0` for that.
+   *
+   * No second copy is sent when less than a second (or a tenth of the read budget, if that is
+   * smaller) is left: it could not complete in time.
+   *
+   * @default 10000 (10 seconds). `0`, or any value not below `default`, disables this hedge.
    */
   readHedgeDelay?: number;
 
@@ -107,7 +114,10 @@ export interface HttpTimeoutConfig {
    * read, whichever of the two hedges fires first. Writes, deletes and watches are never
    * duplicated.
    *
-   * @default 5000 (5 seconds). `0`, or any value not below `default`, disables it.
+   * No second copy is sent when less than a second (or a tenth of the read budget, if that is
+   * smaller) is left: it could not complete in time.
+   *
+   * @default 5000 (5 seconds). `0`, or any value not below `default`, disables this hedge.
    */
   readBodyIdleHedgeDelay?: number;
 }
@@ -402,6 +412,15 @@ interface RequestAttempt {
   readonly copy?: 'first' | 'second';
 }
 
+/**
+ * The least budget a second copy must have left to be worth sending: 1 second, or a tenth of the
+ * read budget when that is smaller (so short test budgets still hedge). With less, the copy could
+ * not complete before the deadline and would only add load.
+ */
+function hedgeRemainingFloorMs(budgetMs: number): number {
+  return Math.min(1_000, budgetMs / 10);
+}
+
 /** Why a hedged read sent its second copy. */
 type HedgeKind = 'no-headers' | 'body-idle';
 
@@ -640,7 +659,14 @@ export class BunCompatibleHttpLibrary implements HttpLibrary {
         hedgeTimer = undefined;
         const elapsedMs = Date.now() - issuedAt;
         const remainingMs = deadline.remainingMs - elapsedMs;
-        if (settled || hedged || signal?.aborted || remainingMs <= 0) return;
+        if (settled || hedged || signal?.aborted) return;
+        if (remainingMs < hedgeRemainingFloorMs(deadline.budgetMs)) {
+          this.logger.debug(
+            `${method} ${path}: ${kind} stall, but only ${remainingMs}ms of budget left — no second copy`,
+            { method, path, hedge: kind, elapsedMs, remainingMs }
+          );
+          return;
+        }
         hedged = kind;
         const meta = { method, path, hedge: kind, elapsedMs, remainingMs };
         if (kind === 'no-headers') {

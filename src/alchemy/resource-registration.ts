@@ -14,7 +14,7 @@
  * alchemy-version-agnostic and reused verbatim; only the registration glue changed.
  */
 
-import type { KubeConfig, KubernetesObject } from '@kubernetes/client-node';
+import type { KubeConfig, KubernetesObject, KubernetesObjectApi } from '@kubernetes/client-node';
 import * as Diff from 'alchemy/Diff';
 import type { Input } from 'alchemy/Input';
 import * as Output from 'alchemy/Output';
@@ -54,16 +54,14 @@ import {
   singletonDriftVerdict,
 } from '../core/deployment/singleton-owner-drift.js';
 import { ensureError, TypeKroError } from '../core/errors.js';
+import { createKubernetesObjectApiWithDiscovery } from '../core/kubernetes/bun-api-client.js';
 import { createKubernetesClientProvider } from '../core/kubernetes/client-provider.js';
+import { SharedApiDiscovery } from '../core/kubernetes/discovery-cache.js';
 import { isNotFoundError as isHttpNotFoundError } from '../core/kubernetes/errors.js';
 import {
   createBunCompatibleCustomObjectsApi,
   createBunCompatibleKubernetesObjectApi,
 } from '../core/kubernetes/index.js';
-import {
-  type CachedObjectApiClient,
-  ObjectApiClientCache,
-} from '../core/kubernetes/object-api-cache.js';
 import { getComponentLogger, type TypeKroLogger } from '../core/logging/index.js';
 import {
   copyResourceMetadata,
@@ -875,33 +873,38 @@ function _identityLabel(identity: KubernetesResource): string {
 }
 
 /**
- * The object API clients the provider's repeated reads share: one per effective kubeconfig and
- * HTTP timeout configuration, for the life of the process.
+ * API discovery the provider's repeated reads share: one discovery map per cluster and context,
+ * for the life of the process.
  *
- * WHY: a drift check runs for every resource of every converge, and it used to build a brand-new
- * client each time. A new client knows no API discovery, so each check made two requests — a
- * discovery GET, then the object GET — and under Bun each on a fresh connection, doubling the
- * chance of landing on a connection that stalls. A shared client resolves each kind once.
+ * WHY: a drift check runs for every resource of every converge, and each builds a new client. A
+ * new client knows no API discovery, so each check made two requests — a discovery GET, then the
+ * object GET — and under Bun each on a fresh connection, doubling the chance of landing on a
+ * connection that stalls. With shared discovery each kind is resolved once.
  *
- * The kubeconfig is still loaded (and its credential bindings resolved) on every check, and the
- * cache is keyed on a fingerprint of what that load produced — context, cluster, and user
- * including inline credentials — so a rotated token, another context or a `server` override gets
- * its own client and a stale credential is never reused. See {@link ObjectApiClientCache}.
+ * ONLY discovery is shared. Every check still loads the kubeconfig and builds its own KubeConfig
+ * and client, so credentials behave exactly as before: an exec plugin runs for the new KubeConfig,
+ * a token file or a re-rendered kubeconfig is read again. See {@link SharedApiDiscovery}.
  */
-const sharedReadClients = new ObjectApiClientCache();
+const sharedDiscovery = new SharedApiDiscovery();
 
-/** The shared client for this handler's current kubeconfig. See {@link sharedReadClients}. */
-function _sharedReadClient<T extends Enhanced<unknown, unknown>>(
+/** A client for this handler's current kubeconfig, seeded with the shared discovery. */
+function _readClient<T extends Enhanced<unknown, unknown>>(
   props: TypeKroResourceProps<T>,
   phase: string
-): CachedObjectApiClient {
-  return sharedReadClients.get(_createClientProvider(props, phase), props.options?.httpTimeouts);
+): { readonly kubeConfig: KubeConfig; readonly objectApi: KubernetesObjectApi } {
+  const kubeConfig = _createClientProvider(props, phase);
+  const objectApi = createKubernetesObjectApiWithDiscovery(
+    kubeConfig,
+    props.options?.httpTimeouts,
+    sharedDiscovery.forKubeConfig(kubeConfig)
+  );
+  return { kubeConfig, objectApi };
 }
 
-/** @internal Shared read-client regression helpers. */
-export const sharedReadClientForTest = _sharedReadClient;
+/** @internal Shared-discovery regression helpers. */
+export const readClientForTest = _readClient;
 /** @internal */
-export const clearSharedReadClientsForTest = (): void => sharedReadClients.clear();
+export const clearSharedDiscoveryForTest = (): void => sharedDiscovery.clear();
 
 function identityReader(
   props: TypeKroResourceProps<Enhanced<unknown, unknown>>,
@@ -910,7 +913,7 @@ function identityReader(
   abortSignal?: AbortSignal
 ): KroResourceIdentityReader {
   if (reader) return _boundClusterCalls(reader, props, phase, abortSignal);
-  const { kubeConfig, objectApi } = _sharedReadClient(props, phase);
+  const { kubeConfig, objectApi } = _readClient(props, phase);
   const api = _boundClusterCalls(objectApi, props, phase, abortSignal, kubeConfig);
   return {
     read: async (resource: KubernetesResource) =>
@@ -1476,7 +1479,7 @@ function _singletonDriftApi<T extends Enhanced<unknown, unknown>>(
 ): { read(spec: unknown): Promise<unknown> } {
   const phase = 'singleton-drift-check';
   if (injected) return _boundClusterCalls(injected, props, phase, abortSignal);
-  const { kubeConfig, objectApi } = _sharedReadClient(props, phase);
+  const { kubeConfig, objectApi } = _readClient(props, phase);
   return _boundClusterCalls(objectApi, props, phase, abortSignal, kubeConfig) as {
     read(spec: unknown): Promise<unknown>;
   };

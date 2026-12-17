@@ -30,8 +30,11 @@ type ConnectionBehaviour =
   | { readonly delayMs: number }
   /** Send headers at once and the body after `bodyDelayMs`. */
   | { readonly headersThenBodyAfterMs: number }
-  /** Send headers and the first `bytes` of the body at once, then nothing more, never close. */
-  | { readonly headersThenBodyStallsAfter: number }
+  /**
+   * Send headers and the first `headersThenBodyStallsAfter` bytes of the body (after `afterMs`, at
+   * once by default), then nothing more, never close.
+   */
+  | { readonly headersThenBodyStallsAfter: number; readonly afterMs?: number }
   /** Send headers at once, then the body in `chunks` pieces, one every `everyMs`. */
   | { readonly trickle: { readonly chunks: number; readonly everyMs: number } };
 
@@ -97,7 +100,9 @@ async function fakeServer(
             socket.write(HEADERS + BODY);
           }, mode.delayMs);
         } else if ('headersThenBodyStallsAfter' in mode) {
-          socket.write(HEADERS + BODY.slice(0, mode.headersThenBodyStallsAfter));
+          const partial = HEADERS + BODY.slice(0, mode.headersThenBodyStallsAfter);
+          if (mode.afterMs === undefined) socket.write(partial);
+          else setTimeout(() => !socket.destroyed && socket.write(partial), mode.afterMs);
         } else if ('trickle' in mode) {
           const { chunks, everyMs } = mode.trickle;
           const size = Math.ceil(LARGE_BODY.length / chunks);
@@ -607,6 +612,50 @@ describe('a read whose response body stalls after the headers arrived', () => {
       const pending = send(library, requestContext(server.port, { query: '?watch=true' }));
       pending.catch(() => undefined);
       await sleep(400);
+      expect(server.connections()).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('sends no third copy when the first copy answers late after the no-headers hedge and then stalls', async () => {
+    // Copy 1 sends its headers only at 250ms, after the no-headers hedge (100ms) sent copy 2, and
+    // then its body stalls; copy 2 is swallowed. The body-idle hedge must not send a third copy.
+    const server = await fakeServer((n) =>
+      n === 0 ? { headersThenBodyStallsAfter: 10, afterMs: 250 } : 'blackhole'
+    );
+    try {
+      const library = new BunCompatibleHttpLibrary({
+        default: 1_200,
+        readHedgeDelay: 100,
+        readBodyIdleHedgeDelay: 100,
+      });
+      const warnings = captureWarnings(library);
+      const { outcome } = await settleWithin(send(library, requestContext(server.port)), 4_000);
+      warnings.restore();
+
+      expect(isRequestTimeoutError(outcome)).toBe(true);
+      expect((outcome as TransportTimeoutError).stall.phase).toBe('body');
+      expect(server.connections()).toBe(2);
+      expect(warnings.messages.filter((m) => m.includes('sending a second copy'))).toHaveLength(1);
+      expect(warnings.messages.some((m) => m.includes('response body stalled'))).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('sends no second copy when too little of the budget is left for it to complete', async () => {
+    // Budget 1s: the floor is a tenth of it, 100ms. The hedge would fire with ~50ms left.
+    const server = await fakeServer(() => 'blackhole');
+    try {
+      const library = new BunCompatibleHttpLibrary({
+        default: 1_000,
+        readHedgeDelay: 950,
+        readBodyIdleHedgeDelay: 0,
+      });
+      const { outcome } = await settleWithin(send(library, requestContext(server.port)), 3_000);
+
+      expect(isRequestTimeoutError(outcome)).toBe(true);
       expect(server.connections()).toBe(1);
     } finally {
       await server.close();

@@ -1,7 +1,8 @@
 /**
- * The provider's drift checks and identity reads share one client per effective kubeconfig, so API
- * discovery runs once per kind instead of once per check, and a changed kubeconfig (a rotated
- * token, another context, a `server` override) always gets a client of its own.
+ * The provider's drift checks and identity reads build a fresh client per check, as before, but
+ * share API discovery per cluster and context. Discovery runs once per kind, while credentials
+ * behave exactly as with a brand-new client: a rotated binding, an exec plugin that mints a new
+ * token on every run, or a rewritten token file is used on the very next check.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,9 +10,9 @@ import * as http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  clearSharedReadClientsForTest,
+  clearSharedDiscoveryForTest,
   detectKroResourceIdentityDriftForTest,
-  sharedReadClientForTest,
+  readClientForTest,
 } from '../../../src/alchemy/resource-registration.js';
 import type {
   SerializableKubeConfigOptions,
@@ -22,7 +23,7 @@ import type { Enhanced, KubernetesResource } from '../../../src/core/types/kuber
 
 type Resource = Enhanced<unknown, unknown>;
 
-const TOKEN_VARIABLE = 'TYPEKRO_SHARED_READ_CLIENT_TEST_TOKEN';
+const TOKEN_VARIABLE = 'TYPEKRO_SHARED_DISCOVERY_TEST_TOKEN';
 
 const namespace: KubernetesResource = {
   apiVersion: 'v1',
@@ -31,19 +32,31 @@ const namespace: KubernetesResource = {
   status: { phase: 'Active' },
 };
 
+const configMap: KubernetesResource = {
+  apiVersion: 'v1',
+  kind: 'ConfigMap',
+  metadata: { name: 'demo', namespace: 'default', uid: 'uid-2', resourceVersion: '3' },
+};
+
 interface FakeApiServer {
   readonly url: string;
   /** Request paths received, in order. */
   readonly paths: string[];
   /** The Authorization header of each request, in order. */
   readonly authorizations: (string | undefined)[];
+  /** Authorization headers of the Namespace object reads only. */
+  objectAuthorizations(): (string | undefined)[];
   close(): Promise<void>;
 }
 
-/** Just enough of an API server for a Namespace read: core/v1 discovery and the object. */
+/**
+ * Just enough of an API server: core/v1 discovery and two objects. The first discovery answer
+ * lists only Namespace; later answers also list ConfigMap, as after a kind was added.
+ */
 async function fakeApiServer(): Promise<FakeApiServer> {
   const paths: string[] = [];
   const authorizations: (string | undefined)[] = [];
+  let discoveries = 0;
   const server = http.createServer((req, res) => {
     const path = req.url?.split('?')[0] ?? '';
     paths.push(path);
@@ -53,21 +66,21 @@ async function fakeApiServer(): Promise<FakeApiServer> {
       res.end(JSON.stringify(body));
     };
     if (path === '/api/v1') {
+      discoveries++;
       send({
         kind: 'APIResourceList',
         groupVersion: 'v1',
         resources: [
-          {
-            name: 'namespaces',
-            singularName: 'namespace',
-            namespaced: false,
-            kind: 'Namespace',
-            verbs: ['get'],
-          },
+          { name: 'namespaces', namespaced: false, kind: 'Namespace', verbs: ['get'] },
+          ...(discoveries > 1
+            ? [{ name: 'configmaps', namespaced: true, kind: 'ConfigMap', verbs: ['get'] }]
+            : []),
         ],
       });
     } else if (path === '/api/v1/namespaces/demo') {
       send(namespace);
+    } else if (path === '/api/v1/namespaces/default/configmaps/demo') {
+      send(configMap);
     } else {
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ kind: 'Status', code: 404, reason: 'NotFound' }));
@@ -80,26 +93,30 @@ async function fakeApiServer(): Promise<FakeApiServer> {
     url: `http://127.0.0.1:${port}`,
     paths,
     authorizations,
+    objectAuthorizations: () =>
+      authorizations.filter((_, index) => paths[index] === '/api/v1/namespaces/demo'),
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
 
-/** Handler props whose kubeconfig takes its bearer token from {@link TOKEN_VARIABLE}. */
-function propsFor(
-  server: string,
-  overrides: Partial<SerializableKubeConfigOptions> = {}
+function propsWith(
+  kubeConfigOptions: SerializableKubeConfigOptions
 ): TypeKroResourceProps<Resource> {
   return {
     resource: namespace,
     namespace: 'default',
     deploymentStrategy: 'direct',
-    kubeConfigOptions: {
-      cluster: { name: 'test', server, skipTLSVerify: true },
-      user: { name: 'test-user' },
-      credentialBindings: { '/user/token': { kind: 'environment', name: TOKEN_VARIABLE } },
-      ...overrides,
-    },
+    kubeConfigOptions,
   } as TypeKroResourceProps<Resource>;
+}
+
+/** Handler props whose kubeconfig takes its bearer token from {@link TOKEN_VARIABLE}. */
+function boundTokenProps(server: string): TypeKroResourceProps<Resource> {
+  return propsWith({
+    cluster: { name: 'test', server, skipTLSVerify: true },
+    user: { name: 'test-user' },
+    credentialBindings: { '/user/token': { kind: 'environment', name: TOKEN_VARIABLE } },
+  });
 }
 
 function outputFor(props: TypeKroResourceProps<Resource>): TypeKroResource<Resource> {
@@ -111,27 +128,59 @@ function outputFor(props: TypeKroResourceProps<Resource>): TypeKroResource<Resou
   } as TypeKroResource<Resource>;
 }
 
+async function driftCheck(props: TypeKroResourceProps<Resource>): Promise<void> {
+  await expect(
+    detectKroResourceIdentityDriftForTest(props, outputFor(props))
+  ).resolves.toBeUndefined();
+}
+
+let directory: string;
 const savedToken = process.env[TOKEN_VARIABLE];
 beforeEach(() => {
-  clearSharedReadClientsForTest();
+  clearSharedDiscoveryForTest();
   process.env[TOKEN_VARIABLE] = 'token-1';
+  directory = mkdtempSync(join(tmpdir(), 'typekro-shared-discovery-'));
 });
 afterEach(() => {
-  clearSharedReadClientsForTest();
+  clearSharedDiscoveryForTest();
   if (savedToken === undefined) delete process.env[TOKEN_VARIABLE];
   else process.env[TOKEN_VARIABLE] = savedToken;
+  rmSync(directory, { recursive: true, force: true });
 });
 
-describe('the provider shared read client', () => {
-  it('runs API discovery once across repeated drift checks of the same kubeconfig', async () => {
+/** Write a kubeconfig file for `server` whose single user is `userYaml` (indented under `user:`). */
+function writeKubeConfig(server: string, userYaml: string[]): string {
+  const file = join(directory, 'kubeconfig');
+  writeFileSync(
+    file,
+    [
+      'apiVersion: v1',
+      'kind: Config',
+      'clusters:',
+      '- name: test',
+      '  cluster:',
+      `    server: "${server}"`,
+      '    insecure-skip-tls-verify: true',
+      'users:',
+      '- name: test-user',
+      '  user:',
+      ...userYaml.map((line) => `    ${line}`),
+      'contexts:',
+      '- name: test',
+      '  context: { cluster: test, user: test-user }',
+      'current-context: test',
+      '',
+    ].join('\n')
+  );
+  return file;
+}
+
+describe('provider reads with shared discovery', () => {
+  it('runs API discovery once across repeated drift checks', async () => {
     const server = await fakeApiServer();
     try {
-      const props = propsFor(server.url);
-      for (let check = 0; check < 3; check++) {
-        await expect(
-          detectKroResourceIdentityDriftForTest(props, outputFor(props))
-        ).resolves.toBeUndefined();
-      }
+      const props = boundTokenProps(server.url);
+      for (let check = 0; check < 3; check++) await driftCheck(props);
 
       expect(server.paths.filter((path) => path === '/api/v1')).toHaveLength(1);
       expect(server.paths.filter((path) => path === '/api/v1/namespaces/demo')).toHaveLength(3);
@@ -140,111 +189,100 @@ describe('the provider shared read client', () => {
     }
   });
 
-  it('uses a rotated bearer token on the very next check', async () => {
+  it('builds a fresh client per check, sharing only discovery', async () => {
+    const props = boundTokenProps('https://one.example.invalid:6443');
+    const first = readClientForTest(props, 'drift');
+    const second = readClientForTest(props, 'drift');
+
+    expect(second.objectApi).not.toBe(first.objectApi);
+    expect(second.kubeConfig).not.toBe(first.kubeConfig);
+  });
+
+  it('discovers again when a kind is missing from the shared discovery', async () => {
     const server = await fakeApiServer();
     try {
-      const props = propsFor(server.url);
-      await detectKroResourceIdentityDriftForTest(props, outputFor(props));
-      const before = sharedReadClientForTest(props, 'test');
+      const props = boundTokenProps(server.url);
+      await driftCheck(props); // discovery #1 lists Namespace only
+      const live = await readClientForTest(props, 'test').objectApi.read({
+        apiVersion: 'v1',
+        kind: 'ConfigMap',
+        metadata: { name: 'demo', namespace: 'default' },
+      });
 
-      process.env[TOKEN_VARIABLE] = 'token-2'; // the host re-rendered the credential
-      await detectKroResourceIdentityDriftForTest(props, outputFor(props));
-      const after = sharedReadClientForTest(props, 'test');
-
-      expect(after).not.toBe(before);
-      expect(after.kubeConfig.getCurrentUser()?.token).toBe('token-2');
-      expect(server.authorizations.at(-1)).toBe('Bearer token-2');
-      expect(server.authorizations.filter((value) => value === 'Bearer token-1').length).toBe(2);
+      expect(live.metadata?.uid).toBe('uid-2');
+      expect(server.paths.filter((path) => path === '/api/v1')).toHaveLength(2);
     } finally {
       await server.close();
     }
   });
 
-  it('reuses one client for the same kubeconfig across phases, and builds another for another cluster', () => {
-    const props = propsFor('https://one.example.invalid:6443');
-    const first = sharedReadClientForTest(props, 'drift');
-    expect(sharedReadClientForTest(props, 'identity')).toBe(first);
+  it('uses a rotated bound token on the very next check', async () => {
+    const server = await fakeApiServer();
+    try {
+      const props = boundTokenProps(server.url);
+      await driftCheck(props);
+      process.env[TOKEN_VARIABLE] = 'token-2'; // the host re-rendered the credential
+      await driftCheck(props);
 
-    const other = sharedReadClientForTest(propsFor('https://two.example.invalid:6443'), 'drift');
-    expect(other).not.toBe(first);
-    expect(other.kubeConfig.getCurrentCluster()?.server).toBe('https://two.example.invalid:6443');
+      expect(server.objectAuthorizations()).toEqual(['Bearer token-1', 'Bearer token-2']);
+    } finally {
+      await server.close();
+    }
   });
 
-  describe('with a kubeconfig file', () => {
-    let directory: string;
-    let file: string;
+  it('runs an exec plugin with no expiry again for every check, using each new token', async () => {
+    const server = await fakeApiServer();
+    try {
+      const counter = join(directory, 'exec-runs');
+      writeFileSync(counter, '');
+      // A credential with NO expirationTimestamp: client-node keeps it for the life of the
+      // KubeConfig that ran the plugin, so a reused KubeConfig would present exec-1 forever.
+      const script = [
+        "const fs = require('node:fs');",
+        "fs.appendFileSync(process.env.EXEC_COUNTER, 'run\\n');",
+        "const runs = fs.readFileSync(process.env.EXEC_COUNTER, 'utf8').trim().split('\\n').length;",
+        'process.stdout.write(JSON.stringify({',
+        "  apiVersion: 'client.authentication.k8s.io/v1', kind: 'ExecCredential',",
+        "  status: { token: 'exec-' + runs },",
+        '}));',
+      ].join(' ');
+      const file = writeKubeConfig(server.url, [
+        'exec:',
+        '  apiVersion: client.authentication.k8s.io/v1',
+        `  command: ${JSON.stringify(process.execPath)}`,
+        `  args: ["-e", ${JSON.stringify(script)}]`,
+        `  env: [{ name: EXEC_COUNTER, value: ${JSON.stringify(counter)} }]`,
+        '  interactiveMode: Never',
+      ]);
+      const props = propsWith({ kubeconfigPath: file });
+      for (let check = 0; check < 3; check++) await driftCheck(props);
 
-    /** Render the kubeconfig file, as a host that refreshes a static token does. */
-    const render = (token: string) =>
-      writeFileSync(
-        file,
-        [
-          'apiVersion: v1',
-          'kind: Config',
-          'clusters:',
-          '- name: one',
-          '  cluster: { server: "https://one.example.invalid:6443" }',
-          'users:',
-          `- name: user-a`,
-          `  user: { token: "${token}" }`,
-          '- name: user-b',
-          '  user: { token: "token-b" }',
-          'contexts:',
-          '- name: a',
-          '  context: { cluster: one, user: user-a }',
-          '- name: b',
-          '  context: { cluster: one, user: user-b }',
-          'current-context: a',
-          '',
-        ].join('\n')
-      );
+      expect(server.objectAuthorizations()).toEqual([
+        'Bearer exec-1',
+        'Bearer exec-2',
+        'Bearer exec-3',
+      ]);
+      expect(server.paths.filter((path) => path === '/api/v1')).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
 
-    const fileProps = (overrides: Partial<SerializableKubeConfigOptions> = {}) =>
-      ({
-        resource: namespace,
-        namespace: 'default',
-        deploymentStrategy: 'direct',
-        kubeConfigOptions: { kubeconfigPath: file, ...overrides },
-      }) as TypeKroResourceProps<Resource>;
+  it('reads a rotated token file on the very next check', async () => {
+    const server = await fakeApiServer();
+    try {
+      const tokenFile = join(directory, 'token');
+      writeFileSync(tokenFile, 'file-1');
+      const props = propsWith({
+        kubeconfigPath: writeKubeConfig(server.url, [`token-file: ${JSON.stringify(tokenFile)}`]),
+      });
+      await driftCheck(props);
+      writeFileSync(tokenFile, 'file-2'); // the projected token was rotated
+      await driftCheck(props);
 
-    beforeEach(() => {
-      directory = mkdtempSync(join(tmpdir(), 'typekro-shared-read-client-'));
-      file = join(directory, 'kubeconfig');
-      render('token-1');
-    });
-    afterEach(() => rmSync(directory, { recursive: true, force: true }));
-
-    it('builds a new client once the file is re-rendered with a new token', () => {
-      const first = sharedReadClientForTest(fileProps(), 'drift');
-      expect(sharedReadClientForTest(fileProps(), 'drift')).toBe(first);
-
-      render('token-2');
-      const after = sharedReadClientForTest(fileProps(), 'drift');
-      expect(after).not.toBe(first);
-      expect(after.kubeConfig.getCurrentUser()?.token).toBe('token-2');
-    });
-
-    it('builds a separate client for a server override', () => {
-      const plain = sharedReadClientForTest(fileProps(), 'drift');
-      const overridden = sharedReadClientForTest(
-        fileProps({ server: 'https://two.example.invalid:6443' }),
-        'drift'
-      );
-
-      expect(overridden).not.toBe(plain);
-      expect(overridden.kubeConfig.getCurrentCluster()?.server).toBe(
-        'https://two.example.invalid:6443'
-      );
-      expect(plain.kubeConfig.getCurrentCluster()?.server).toBe('https://one.example.invalid:6443');
-    });
-
-    it('builds a separate client for a context override', () => {
-      const a = sharedReadClientForTest(fileProps(), 'drift');
-      const b = sharedReadClientForTest(fileProps({ context: 'b' }), 'drift');
-
-      expect(b).not.toBe(a);
-      expect(b.kubeConfig.getCurrentContext()).toBe('b');
-      expect(b.kubeConfig.getCurrentUser()?.token).toBe('token-b');
-    });
+      expect(server.objectAuthorizations()).toEqual(['Bearer file-1', 'Bearer file-2']);
+    } finally {
+      await server.close();
+    }
   });
 });

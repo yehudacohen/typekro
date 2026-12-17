@@ -13,9 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now fails with a `RequestTimeoutError` whose message and warning log line give the phase it
   stalled in (`connect`, `tls`, `request-write`, `awaiting-headers` or `body`), the response bytes
   received, the elapsed time and the peer address when the runtime reports it. The `stall` property
-  carries the same fields. Bun does not report socket connect events, so there every stall before
-  the headers is `awaiting-headers`. Each hedged read also logs which stall sent its second copy.
-  (#328)
+  carries the same fields; `TransportTimeoutError`, `RequestStallDiagnostics` and `RequestPhase`
+  are exported from `typekro/advanced`. Bun does not report socket connect events, so there every
+  stall before the headers is `awaiting-headers`. Each hedged read also logs which stall sent its
+  second copy. (#328)
+
+### Changed
+
+- **`readHedgeDelay: 0` no longer turns read hedging off by itself.** It now disables only the
+  hedge for a read with no response headers. The new body-idle hedge has its own switch,
+  `readBodyIdleHedgeDelay`, so set both to `0` to turn hedging off entirely. Neither hedge sends a
+  second copy when less than a second (or a tenth of the read budget, if smaller) is left. (#328)
 
 ### Fixed
 
@@ -29,12 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that keeps arriving, however slowly, is never duplicated. A read sends at most one extra copy.
   Writes, deletes and watches are never duplicated. `readBodyIdleHedgeDelay: 0` turns it off.
   (#328)
-- **Drift checks no longer build a new Kubernetes client, and run API discovery again, for every
-  check.** The Alchemy drift check, terminating-identity wait and singleton drift check now share
-  one client per effective kubeconfig for the life of the process, which halves their requests.
-  The kubeconfig is still loaded on every check and the client is chosen by a fingerprint of the
-  selected context, cluster and user entry, inline credentials included, so a rotated token,
-  another context or a `server` override gets a new client. (#328)
+- **Drift checks no longer run API discovery again for every check.** The Alchemy drift check,
+  terminating-identity wait and singleton drift check build a fresh client per check, as before,
+  but now share API discovery per cluster and context for the life of the process, which halves
+  their requests. Only discovery is shared, never a client or credentials: a rotated token, an exec
+  plugin minting a new token per run, or a rewritten token file is used on the next check. A kind
+  missing from the shared discovery is discovered again. (#328)
 
 ## [0.52.0] - 2026-12-17
 

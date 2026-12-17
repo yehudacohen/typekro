@@ -310,9 +310,10 @@ never completes. So once a read's headers are in, a body that receives no bytes 
 copy keeps running, the first copy to deliver its complete body wins, the loser's socket is
 destroyed, and both share the read budget. Idle means no bytes, not slow: the clock restarts on
 every chunk, so a large LIST that keeps arriving is never duplicated. A read sends at most one extra
-copy, whichever of the two delays fires first. Set `readBodyIdleHedgeDelay: 0` to turn this one
-off, and both delays to `0` to turn hedging off entirely. A warning is logged each time a second
-copy is sent, naming which stall triggered it.
+copy, whichever of the two delays fires first, and none when less than a second (or a tenth of the
+read budget, if smaller) is left. Set `readBodyIdleHedgeDelay: 0` to turn this one off;
+`readHedgeDelay: 0` alone no longer turns hedging off, so set both delays to `0` for that. A
+warning is logged each time a second copy is sent, naming which stall triggered it.
 
 When a request does run out of budget under Bun, the timeout error and a warning log line say where
 it stalled, for example `phase=body bytesReceived=1843 elapsedMs=30001 remote=10.0.0.12:443`:
@@ -327,15 +328,16 @@ it stalled, for example `phase=body bytesReceived=1843 elapsedMs=30001 remote=10
 
 Bun's `node:http` does not report socket connect events or the peer address, so under Bun every
 stall before the headers is reported as `awaiting-headers` and `remote` is `unknown`. The error is
-still a `RequestTimeoutError` with the full budget in `timeoutMs`; its `stall` property carries the
-same fields for code.
+still a `RequestTimeoutError` with the full budget in `timeoutMs`. It is a `TransportTimeoutError`
+(exported from `typekro/advanced`, with the `RequestStallDiagnostics` and `RequestPhase` types),
+whose `stall` property carries the same fields for code.
 
-The drift check, the terminating-identity wait and the singleton drift check share one Kubernetes
-client per effective kubeconfig for the life of the process, so API discovery runs once per kind
-instead of before every check. The kubeconfig is still loaded on every check, and the client is
-chosen by a fingerprint of the selected context, its cluster and its user entry, inline credentials
-included. A rotated token, another context or a `server` override therefore gets a client of its
-own. Credentials read from files or exec plugins are read per request, as before.
+The drift check, the terminating-identity wait and the singleton drift check share API discovery
+per cluster and context for the life of the process, so each kind is resolved once instead of
+before every check. Only discovery is shared: every check still loads the kubeconfig and builds its
+own client, so credentials behave exactly as with a brand-new client. A rotated token, an exec
+plugin that mints a new token on each run, or a rewritten token file is used on the next check. A
+kind missing from the shared discovery is discovered again.
 
 Two layers can time the same request out: the HTTP client's own socket timer (under Bun) and the
 deadline around the call. Both raise a `RequestTimeoutError` — `PollTimeoutError` extends it — so a
