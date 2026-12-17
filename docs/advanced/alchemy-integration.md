@@ -286,6 +286,7 @@ const factory = graph.factory('kro', {
     update: 120_000, // PUT / PATCH
     delete: 180_000, // DELETE — may wait on finalizers
     readHedgeDelay: 10_000, // GET / LIST with no response yet: send a second copy
+    readBodyIdleHedgeDelay: 5_000, // GET / LIST whose body stopped arriving: send a second copy
   },
 });
 ```
@@ -302,6 +303,39 @@ out its whole budget. So a read (GET or LIST, not a watch) that has no response 
 complete response wins; both share the read budget, so the read still settles within `default`. A
 slow read costs one duplicate request at most. Writes and deletes are never sent twice. Set
 `readHedgeDelay: 0` to turn it off.
+
+A connection can also stall after the server started answering: the headers arrive and the body
+never completes. So once a read's headers are in, a body that receives no bytes at all for
+`readBodyIdleHedgeDelay` also gets a second copy on a new connection, on the same terms: the first
+copy keeps running, the first copy to deliver its complete body wins, the loser's socket is
+destroyed, and both share the read budget. Idle means no bytes, not slow: the clock restarts on
+every chunk, so a large LIST that keeps arriving is never duplicated. A read sends at most one extra
+copy, whichever of the two delays fires first. Set `readBodyIdleHedgeDelay: 0` to turn this one
+off, and both delays to `0` to turn hedging off entirely. A warning is logged each time a second
+copy is sent, naming which stall triggered it.
+
+When a request does run out of budget under Bun, the timeout error and a warning log line say where
+it stalled, for example `phase=body bytesReceived=1843 elapsedMs=30001 remote=10.0.0.12:443`:
+
+| Phase | Meaning |
+|---|---|
+| `connect` | The TCP connection was not established. |
+| `tls` | Connected, but the TLS handshake did not complete. |
+| `request-write` | Connected, but the request was not fully written. |
+| `awaiting-headers` | The request was sent and no response headers arrived. |
+| `body` | The headers arrived and the body did not complete. |
+
+Bun's `node:http` does not report socket connect events or the peer address, so under Bun every
+stall before the headers is reported as `awaiting-headers` and `remote` is `unknown`. The error is
+still a `RequestTimeoutError` with the full budget in `timeoutMs`; its `stall` property carries the
+same fields for code.
+
+The drift check, the terminating-identity wait and the singleton drift check share one Kubernetes
+client per effective kubeconfig for the life of the process, so API discovery runs once per kind
+instead of before every check. The kubeconfig is still loaded on every check, and the client is
+chosen by a fingerprint of the selected context, its cluster and its user entry, inline credentials
+included. A rotated token, another context or a `server` override therefore gets a client of its
+own. Credentials read from files or exec plugins are read per request, as before.
 
 Two layers can time the same request out: the HTTP client's own socket timer (under Bun) and the
 deadline around the call. Both raise a `RequestTimeoutError` — `PollTimeoutError` extends it — so a

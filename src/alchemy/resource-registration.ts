@@ -60,6 +60,10 @@ import {
   createBunCompatibleCustomObjectsApi,
   createBunCompatibleKubernetesObjectApi,
 } from '../core/kubernetes/index.js';
+import {
+  type CachedObjectApiClient,
+  ObjectApiClientCache,
+} from '../core/kubernetes/object-api-cache.js';
 import { getComponentLogger, type TypeKroLogger } from '../core/logging/index.js';
 import {
   copyResourceMetadata,
@@ -870,6 +874,35 @@ function _identityLabel(identity: KubernetesResource): string {
   );
 }
 
+/**
+ * The object API clients the provider's repeated reads share: one per effective kubeconfig and
+ * HTTP timeout configuration, for the life of the process.
+ *
+ * WHY: a drift check runs for every resource of every converge, and it used to build a brand-new
+ * client each time. A new client knows no API discovery, so each check made two requests — a
+ * discovery GET, then the object GET — and under Bun each on a fresh connection, doubling the
+ * chance of landing on a connection that stalls. A shared client resolves each kind once.
+ *
+ * The kubeconfig is still loaded (and its credential bindings resolved) on every check, and the
+ * cache is keyed on a fingerprint of what that load produced — context, cluster, and user
+ * including inline credentials — so a rotated token, another context or a `server` override gets
+ * its own client and a stale credential is never reused. See {@link ObjectApiClientCache}.
+ */
+const sharedReadClients = new ObjectApiClientCache();
+
+/** The shared client for this handler's current kubeconfig. See {@link sharedReadClients}. */
+function _sharedReadClient<T extends Enhanced<unknown, unknown>>(
+  props: TypeKroResourceProps<T>,
+  phase: string
+): CachedObjectApiClient {
+  return sharedReadClients.get(_createClientProvider(props, phase), props.options?.httpTimeouts);
+}
+
+/** @internal Shared read-client regression helpers. */
+export const sharedReadClientForTest = _sharedReadClient;
+/** @internal */
+export const clearSharedReadClientsForTest = (): void => sharedReadClients.clear();
+
 function identityReader(
   props: TypeKroResourceProps<Enhanced<unknown, unknown>>,
   reader: KroResourceIdentityReader | undefined,
@@ -877,14 +910,8 @@ function identityReader(
   abortSignal?: AbortSignal
 ): KroResourceIdentityReader {
   if (reader) return _boundClusterCalls(reader, props, phase, abortSignal);
-  const provider = _createClientProvider(props, phase);
-  const api = _boundClusterCalls(
-    createBunCompatibleKubernetesObjectApi(provider, props.options?.httpTimeouts),
-    props,
-    phase,
-    abortSignal,
-    provider
-  );
+  const { kubeConfig, objectApi } = _sharedReadClient(props, phase);
+  const api = _boundClusterCalls(objectApi, props, phase, abortSignal, kubeConfig);
   return {
     read: async (resource: KubernetesResource) =>
       (await api.read(resource as Parameters<typeof api.read>[0])) as KubernetesResource,
@@ -1449,14 +1476,10 @@ function _singletonDriftApi<T extends Enhanced<unknown, unknown>>(
 ): { read(spec: unknown): Promise<unknown> } {
   const phase = 'singleton-drift-check';
   if (injected) return _boundClusterCalls(injected, props, phase, abortSignal);
-  const kc = _createClientProvider(props, phase);
-  return _boundClusterCalls(
-    createBunCompatibleKubernetesObjectApi(kc, props.options?.httpTimeouts),
-    props,
-    phase,
-    abortSignal,
-    kc
-  ) as { read(spec: unknown): Promise<unknown> };
+  const { kubeConfig, objectApi } = _sharedReadClient(props, phase);
+  return _boundClusterCalls(objectApi, props, phase, abortSignal, kubeConfig) as {
+    read(spec: unknown): Promise<unknown>;
+  };
 }
 
 /** Check fingerprinted singleton owners before deploy. A structured HTTP 404 permits creation. */

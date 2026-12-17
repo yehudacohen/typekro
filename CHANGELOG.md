@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Request timeouts say where the request stalled.** Under Bun, a request that runs out of budget
+  now fails with a `RequestTimeoutError` whose message and warning log line give the phase it
+  stalled in (`connect`, `tls`, `request-write`, `awaiting-headers` or `body`), the response bytes
+  received, the elapsed time and the peer address when the runtime reports it. The `stall` property
+  carries the same fields. Bun does not report socket connect events, so there every stall before
+  the headers is `awaiting-headers`. Each hedged read also logs which stall sent its second copy.
+
+### Fixed
+
+- **A read whose response body stalled after the headers arrived failed after its full 30-second
+  budget.** The read hedge from #292 stopped once the response headers arrived, so a connection
+  that delivered the headers and then never finished the body sat out the whole budget. This was
+  seen in a CI converge against a managed Kubernetes endpoint over the internet. The Bun HTTP
+  client now also sends a second copy of a GET or LIST on a new connection when the body receives
+  no bytes for `httpTimeouts.readBodyIdleHedgeDelay` (default 5 seconds). The first copy to deliver
+  its complete body wins, the loser's socket is destroyed, both share the read budget, and a body
+  that keeps arriving, however slowly, is never duplicated. A read sends at most one extra copy.
+  Writes, deletes and watches are never duplicated. `readBodyIdleHedgeDelay: 0` turns it off.
+- **Drift checks no longer build a new Kubernetes client, and run API discovery again, for every
+  check.** The Alchemy drift check, terminating-identity wait and singleton drift check now share
+  one client per effective kubeconfig for the life of the process, which halves their requests.
+  The kubeconfig is still loaded on every check and the client is chosen by a fingerprint of the
+  selected context, cluster and user entry, inline credentials included, so a rotated token,
+  another context or a `server` override gets a new client.
+
 ## [0.52.0] - 2026-12-17
 
 ### Added

@@ -1,20 +1,25 @@
 /**
- * A connection that stalls before the server answers.
+ * A connection that stalls before the server answers, or after it started answering.
  *
- * Two shapes are covered. An IDLE pooled connection that a load balancer has silently dropped
- * (an NLB forgets a flow after ~350s idle and blackholes whatever is sent on it next), and a FRESH
- * connection that is lost on the way (a handshake or request the network swallowed). Both look the
- * same to the client: bytes go out and nothing ever comes back, so the read hangs for its whole
- * budget unless something sends it again on another connection.
+ * Three shapes are covered. An IDLE pooled connection that a load balancer has silently dropped
+ * (an NLB forgets a flow after ~350s idle and blackholes whatever is sent on it next), a FRESH
+ * connection that is lost on the way (a handshake or request the network swallowed), and a
+ * response whose headers arrive and whose body then stops. All look the same to the client: the
+ * read hangs for its whole budget unless something sends it again on another connection.
  */
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isRequestTimeoutError } from '../../../src/core/deployment/poll-timeout.js';
 import { createBunCompatibleCoreV1Api } from '../../../src/core/kubernetes/bun-api-client.js';
-import { BunCompatibleHttpLibrary } from '../../../src/core/kubernetes/bun-http-library.js';
+import {
+  BunCompatibleHttpLibrary,
+  type RequestProgress,
+  requestPhase,
+  TransportTimeoutError,
+} from '../../../src/core/kubernetes/bun-http-library.js';
 import { getKubernetesClientNode } from '../../../src/core/kubernetes/client-node-runtime.js';
 
 /** What the fake server does with the requests on one connection. */
@@ -24,7 +29,11 @@ type ConnectionBehaviour =
   /** Answer after `delayMs` (headers and body together), keeping the connection open. */
   | { readonly delayMs: number }
   /** Send headers at once and the body after `bodyDelayMs`. */
-  | { readonly headersThenBodyAfterMs: number };
+  | { readonly headersThenBodyAfterMs: number }
+  /** Send headers and the first `bytes` of the body at once, then nothing more, never close. */
+  | { readonly headersThenBodyStallsAfter: number }
+  /** Send headers at once, then the body in `chunks` pieces, one every `everyMs`. */
+  | { readonly trickle: { readonly chunks: number; readonly everyMs: number } };
 
 interface FakeServer {
   readonly port: number;
@@ -38,7 +47,14 @@ interface FakeServer {
 }
 
 const BODY = '{"kind":"Namespace","metadata":{"name":"demo"}}';
-const HEADERS = `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${BODY.length}\r\n\r\n`;
+const headersFor = (body: string) =>
+  `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`;
+const HEADERS = headersFor(BODY);
+/** A body large enough to arrive in many chunks: a Namespace with a long annotation. */
+const LARGE_BODY = JSON.stringify({
+  kind: 'Namespace',
+  metadata: { name: 'demo', annotations: { filler: 'x'.repeat(256 * 1024) } },
+});
 
 /**
  * A raw TCP server speaking just enough HTTP/1.1 keep-alive. `behaviour(n)` picks what connection
@@ -80,6 +96,21 @@ async function fakeServer(
             lastActivity = Date.now();
             socket.write(HEADERS + BODY);
           }, mode.delayMs);
+        } else if ('headersThenBodyStallsAfter' in mode) {
+          socket.write(HEADERS + BODY.slice(0, mode.headersThenBodyStallsAfter));
+        } else if ('trickle' in mode) {
+          const { chunks, everyMs } = mode.trickle;
+          const size = Math.ceil(LARGE_BODY.length / chunks);
+          socket.write(headersFor(LARGE_BODY));
+          for (let index = 0; index < chunks; index++) {
+            setTimeout(
+              () => {
+                if (!socket.destroyed)
+                  socket.write(LARGE_BODY.slice(index * size, (index + 1) * size));
+              },
+              (index + 1) * everyMs
+            );
+          }
         } else {
           socket.write(HEADERS);
           setTimeout(() => {
@@ -144,6 +175,23 @@ function send(library: BunCompatibleHttpLibrary, request: ReturnType<typeof requ
 
 function statusOf(outcome: unknown): number | undefined {
   return (outcome as { httpStatusCode?: number } | undefined)?.httpStatusCode;
+}
+
+async function bodyOf(outcome: unknown): Promise<string> {
+  return (outcome as { body: { text(): Promise<string> } }).body.text();
+}
+
+/** The library's warning lines, captured. */
+function captureWarnings(library: BunCompatibleHttpLibrary): {
+  messages: string[];
+  restore(): void;
+} {
+  const logger = Reflect.get(library, 'logger') as { warn(message: string, meta?: unknown): void };
+  const messages: string[] = [];
+  const spy = spyOn(logger, 'warn').mockImplementation((message: string) => {
+    messages.push(message);
+  });
+  return { messages, restore: () => spy.mockRestore() };
 }
 
 describe('an idle connection a load balancer has dropped', () => {
@@ -401,5 +449,224 @@ describe('a read whose connection stalls before the server answers', () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe('a read whose response body stalls after the headers arrived', () => {
+  it('is completed by a second copy once the body has been idle for the idle delay', async () => {
+    // The first connection sends the headers and 10 body bytes, then nothing; later ones answer.
+    const server = await fakeServer((n) =>
+      n === 0 ? { headersThenBodyStallsAfter: 10 } : { delayMs: 0 }
+    );
+    try {
+      const library = new BunCompatibleHttpLibrary({
+        default: 5_000,
+        readHedgeDelay: 2_000,
+        readBodyIdleHedgeDelay: 150,
+      });
+      const warnings = captureWarnings(library);
+      const { outcome, elapsedMs } = await settleWithin(
+        send(library, requestContext(server.port)),
+        4_000
+      );
+      warnings.restore();
+
+      expect(statusOf(outcome)).toBe(200);
+      expect(await bodyOf(outcome)).toBe(BODY);
+      expect(elapsedMs).toBeGreaterThanOrEqual(140);
+      expect(elapsedMs).toBeLessThan(1_500); // well under the 5s budget
+      expect(server.connections()).toBe(2);
+      expect(warnings.messages.some((m) => m.includes('response body stalled'))).toBe(true);
+      expect(warnings.messages.some((m) => m.includes('after 10 bytes'))).toBe(true);
+      // The stalled first copy is torn down, not left open for the rest of its budget.
+      await sleep(100);
+      expect(server.closed()).toBe(2);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('sends no second copy for a large body that keeps arriving, however long it takes', async () => {
+    // 20 chunks, one every 40ms: ~800ms in all, more than five idle delays, but never idle.
+    const server = await fakeServer(() => ({ trickle: { chunks: 20, everyMs: 40 } }));
+    try {
+      const library = new BunCompatibleHttpLibrary({
+        default: 5_000,
+        readHedgeDelay: 2_000,
+        readBodyIdleHedgeDelay: 150,
+      });
+      const warnings = captureWarnings(library);
+      const { outcome, elapsedMs } = await settleWithin(
+        send(library, requestContext(server.port)),
+        4_000
+      );
+      warnings.restore();
+
+      expect(statusOf(outcome)).toBe(200);
+      expect(await bodyOf(outcome)).toBe(LARGE_BODY);
+      expect(elapsedMs).toBeGreaterThan(600);
+      expect(server.connections()).toBe(1);
+      expect(warnings.messages).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('fails within the read budget with phase=body and the bytes received when both copies stall', async () => {
+    const server = await fakeServer(() => ({ headersThenBodyStallsAfter: 12 }));
+    try {
+      const library = new BunCompatibleHttpLibrary({
+        default: 600,
+        readHedgeDelay: 0,
+        readBodyIdleHedgeDelay: 100,
+      });
+      const warnings = captureWarnings(library);
+      const { outcome, elapsedMs } = await settleWithin(
+        send(library, requestContext(server.port)),
+        3_000
+      );
+      warnings.restore();
+
+      expect(outcome).not.toBe(HUNG);
+      expect(isRequestTimeoutError(outcome)).toBe(true);
+      expect(outcome).toBeInstanceOf(TransportTimeoutError);
+      const error = outcome as TransportTimeoutError;
+      // Same shape as before: the request timeout, with the full budget.
+      expect(error.name).toBe('RequestTimeoutError');
+      expect(error.timeoutMs).toBe(600);
+      expect(error.message).toContain('timed out after 600ms');
+      // Where it stalled: the FIRST copy's diagnostics.
+      expect(error.message).toContain('phase=body');
+      expect(error.message).toContain('bytesReceived=12');
+      expect(error.stall.phase).toBe('body');
+      expect(error.stall.bytesReceived).toBe(12);
+      expect(error.stall.elapsedMs).toBeGreaterThanOrEqual(590);
+      expect(elapsedMs).toBeLessThan(1_100); // one budget, not two
+      expect(server.connections()).toBe(2);
+      // One warning for the hedge, one per copy for the timeout, each with its phase.
+      expect(warnings.messages.filter((m) => m.includes('response body stalled'))).toHaveLength(1);
+      expect(warnings.messages.filter((m) => m.includes('phase=body'))).toHaveLength(2);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('reports phase=awaiting-headers for a request that never got an answer', async () => {
+    const server = await fakeServer(() => 'blackhole');
+    try {
+      const library = new BunCompatibleHttpLibrary({
+        default: 300,
+        readHedgeDelay: 0,
+        readBodyIdleHedgeDelay: 0,
+      });
+      const { outcome } = await settleWithin(send(library, requestContext(server.port)), 3_000);
+
+      expect(outcome).toBeInstanceOf(TransportTimeoutError);
+      const error = outcome as TransportTimeoutError;
+      expect(error.stall.phase).toBe('awaiting-headers');
+      expect(error.stall.bytesReceived).toBe(0);
+      expect(error.message).toContain('phase=awaiting-headers bytesReceived=0');
+      expect(server.connections()).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    it(`never duplicates a ${method} whose response body stalls`, async () => {
+      const server = await fakeServer(() => ({ headersThenBodyStallsAfter: 5 }));
+      try {
+        const library = new BunCompatibleHttpLibrary({
+          create: 400,
+          update: 400,
+          delete: 400,
+          readHedgeDelay: 100,
+          readBodyIdleHedgeDelay: 100,
+        });
+        const { outcome } = await settleWithin(
+          send(library, requestContext(server.port, { method })),
+          3_000
+        );
+
+        expect(isRequestTimeoutError(outcome)).toBe(true);
+        expect((outcome as TransportTimeoutError).stall.phase).toBe('body');
+        expect(server.connections()).toBe(1);
+      } finally {
+        await server.close();
+      }
+    });
+  }
+
+  it('never duplicates a watch whose stream goes quiet', async () => {
+    const server = await fakeServer(() => ({ headersThenBodyStallsAfter: 5 }));
+    try {
+      const library = new BunCompatibleHttpLibrary({
+        readHedgeDelay: 100,
+        readBodyIdleHedgeDelay: 100,
+      });
+      const pending = send(library, requestContext(server.port, { query: '?watch=true' }));
+      pending.catch(() => undefined);
+      await sleep(400);
+      expect(server.connections()).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('can be turned off with readBodyIdleHedgeDelay: 0', async () => {
+    const server = await fakeServer((n) =>
+      n === 0 ? { headersThenBodyStallsAfter: 10 } : { delayMs: 0 }
+    );
+    try {
+      const library = new BunCompatibleHttpLibrary({
+        default: 400,
+        readHedgeDelay: 100,
+        readBodyIdleHedgeDelay: 0,
+      });
+      const { outcome } = await settleWithin(send(library, requestContext(server.port)), 3_000);
+
+      expect(isRequestTimeoutError(outcome)).toBe(true);
+      expect(server.connections()).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe('requestPhase', () => {
+  const progress = (overrides: Partial<RequestProgress>): RequestProgress => ({
+    tls: true,
+    connectionEventsReported: true,
+    connected: false,
+    secured: false,
+    written: false,
+    responseStarted: false,
+    bytesReceived: 0,
+    ...overrides,
+  });
+
+  it('names each phase of a runtime that reports socket events', () => {
+    expect(requestPhase(progress({}))).toBe('connect');
+    expect(requestPhase(progress({ connected: true }))).toBe('tls');
+    expect(requestPhase(progress({ connected: true, secured: true }))).toBe('request-write');
+    expect(requestPhase(progress({ tls: false, connected: true }))).toBe('request-write');
+    expect(requestPhase(progress({ connected: true, secured: true, written: true }))).toBe(
+      'awaiting-headers'
+    );
+    expect(
+      requestPhase(
+        progress({ connected: true, secured: true, written: true, responseStarted: true })
+      )
+    ).toBe('body');
+  });
+
+  it('reports every phase before the headers as awaiting-headers when the runtime cannot tell them apart', () => {
+    expect(requestPhase(progress({ connectionEventsReported: false }))).toBe('awaiting-headers');
+    expect(requestPhase(progress({ connectionEventsReported: false, written: true }))).toBe(
+      'awaiting-headers'
+    );
+    expect(requestPhase(progress({ connectionEventsReported: false, responseStarted: true }))).toBe(
+      'body'
+    );
   });
 });
