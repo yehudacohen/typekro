@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "packageVersion": "0.51.0",
+  "packageVersion": "0.52.0",
   "owners": {
     "advanced": {
       "files": 1,
-      "rawBytes": 4259,
-      "surfaceBytes": 3113,
+      "rawBytes": 4370,
+      "surfaceBytes": 3224,
       "docBytes": 1111,
       "commentBytes": 1146
     },
@@ -73,18 +73,18 @@
       "commentBytes": 117628
     },
     "cnpg": {
-      "files": 19,
-      "rawBytes": 55896,
-      "surfaceBytes": 27066,
-      "docBytes": 28032,
-      "commentBytes": 28830
+      "files": 20,
+      "rawBytes": 60996,
+      "surfaceBytes": 28801,
+      "docBytes": 31359,
+      "commentBytes": 32195
     },
     "core": {
       "files": 276,
-      "rawBytes": 911277,
-      "surfaceBytes": 417532,
-      "docBytes": 482366,
-      "commentBytes": 493745
+      "rawBytes": 915382,
+      "surfaceBytes": 418029,
+      "docBytes": 485974,
+      "commentBytes": 497353
     },
     "crowdsec": {
       "files": 11,
@@ -102,10 +102,10 @@
     },
     "envoy-ai-gateway": {
       "files": 10,
-      "rawBytes": 25713,
-      "surfaceBytes": 21730,
-      "docBytes": 3618,
-      "commentBytes": 3983
+      "rawBytes": 31884,
+      "surfaceBytes": 26934,
+      "docBytes": 4585,
+      "commentBytes": 4950
     },
     "experimental/planning": {
       "files": 1,
@@ -122,11 +122,11 @@
       "commentBytes": 3729
     },
     "external-secrets": {
-      "files": 13,
-      "rawBytes": 22186,
-      "surfaceBytes": 9615,
-      "docBytes": 12053,
-      "commentBytes": 12571
+      "files": 14,
+      "rawBytes": 29364,
+      "surfaceBytes": 14308,
+      "docBytes": 14497,
+      "commentBytes": 15056
     },
     "gateway-api": {
       "files": 6,
@@ -170,6 +170,13 @@
       "docBytes": 15323,
       "commentBytes": 15965
     },
+    "metrics-server": {
+      "files": 10,
+      "rawBytes": 9446,
+      "surfaceBytes": 5142,
+      "docBytes": 3924,
+      "commentBytes": 4304
+    },
     "nats": {
       "files": 10,
       "rawBytes": 17912,
@@ -197,6 +204,13 @@
       "surfaceBytes": 5937,
       "docBytes": 4105,
       "commentBytes": 4325
+    },
+    "rivet": {
+      "files": 7,
+      "rawBytes": 17796,
+      "surfaceBytes": 10055,
+      "docBytes": 7476,
+      "commentBytes": 7741
     },
     "rook": {
       "files": 16,
@@ -242,8 +256,8 @@
     }
   },
   "reachable": {
-    "files": 629,
-    "rawBytes": 2364284
+    "files": 648,
+    "rawBytes": 2414191
   },
   "unreachable": {
     "files": 0,
