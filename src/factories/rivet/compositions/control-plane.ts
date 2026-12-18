@@ -13,6 +13,8 @@ import { job } from '../../kubernetes/workloads/job.js';
 import { statefulSet } from '../../kubernetes/workloads/stateful-set.js';
 import {
   RIVET_API_PORT,
+  RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS,
+  RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE,
   RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES,
   RIVET_DEFAULT_CURL_IMAGE,
   RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES,
@@ -62,6 +64,7 @@ function createRivetControlPlaneRgdResources(
     readonly handle: ReturnType<typeof serviceAccount>;
   }
 ) {
+  const isS3 = engineServiceAccount !== undefined;
   const labels = {
     'app.kubernetes.io/name': spec.name,
     'app.kubernetes.io/part-of': 'rivet',
@@ -114,23 +117,35 @@ function createRivetControlPlaneRgdResources(
     { name: 'RIVET__STORAGE__AUTO_PROVISION_PARTITIONS', value: '1' },
     { name: 'RIVET__STORAGE__BALANCING__ENABLED', value: 'false' },
     {
-      name: 'RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES',
-      value: String(RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES),
+      name: 'RIVET__STORAGE__BALANCING__MISSING_WORKER_MS',
+      value: String(RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS),
     },
     {
-      name: 'RIVET__STORAGE__LOG_SHARD__MAX_RETAINED_PAYLOAD_BYTES',
-      value: String(RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES),
+      name: 'RIVET__STORAGE__BALANCING__PARTITIONS_PER_CORE',
+      value: String(RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE),
     },
-    {
-      name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
-      value: String(RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES),
-    },
+    ...(isS3
+      ? []
+      : [
+          {
+            name: 'RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES',
+            value: String(RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES),
+          },
+          {
+            name: 'RIVET__STORAGE__LOG_SHARD__MAX_RETAINED_PAYLOAD_BYTES',
+            value: String(RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES),
+          },
+          {
+            name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
+            value: String(RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES),
+          },
+          ...RIVET_STORAGE_RETENTION_DEFAULTS.map((entry) => ({
+            name: entry.name,
+            value: entry.value,
+          })),
+        ]),
     ...RIVET_STORAGE_OVERLOAD_RETRY.map((entry) => ({ name: entry.name, value: entry.value })),
     ...RIVET_NODE_CONNECT_ADMISSION_DEFAULTS.map((entry) => ({
-      name: entry.name,
-      value: entry.value,
-    })),
-    ...RIVET_STORAGE_RETENTION_DEFAULTS.map((entry) => ({
       name: entry.name,
       value: entry.value,
     })),
@@ -334,6 +349,10 @@ export const rivetControlPlaneS3: TypedResourceGraph<
         { name: 'RIVET__OBJECT_STORAGE__PRIMARY__S3__BUCKET', value: schema.spec.s3Bucket },
         { name: 'RIVET__OBJECT_STORAGE__PRIMARY__S3__REGION', value: schema.spec.s3Region },
         { name: 'RIVET__OBJECT_STORAGE__PRIMARY__S3__PREFIX', value: schema.spec.s3Prefix },
+        {
+          name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
+          value: schema.spec.coldStoreDiskCacheBytes as unknown as string,
+        },
         ...RIVET_S3_COLD_STORE_DEFAULTS,
       ],
       { name: schema.spec.serviceAccountName, handle: engineAccount }

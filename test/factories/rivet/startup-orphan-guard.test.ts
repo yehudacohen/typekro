@@ -134,4 +134,45 @@ exit 0
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('unsets empty RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES while preserving non-empty values', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'rivet-cache-env-'));
+    try {
+      const fakeEnginePath = join(dir, 'echo-cache-env.sh');
+      await writeFile(
+        fakeEnginePath,
+        '#!/bin/sh\nif [ "${RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES+x}" = "x" ]; then printf "SET:%s\\n" "$RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES"; else printf "UNSET\\n"; fi\n',
+        'utf8'
+      );
+      await chmod(fakeEnginePath, 0o755);
+
+      const whenEmpty = execFileSync('/bin/sh', ['-c', RIVET_STARTUP_ORPHAN_GUARD_SCRIPT], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          RIVET_ENGINE_BIN: fakeEnginePath,
+          RIVET_READY_URL: 'http://127.0.0.1:1/never-ready',
+          RIVET_STARTUP_GUARD_DIR: dir,
+          RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES: '',
+        },
+        timeout: 15_000,
+      }).trim();
+      expect(whenEmpty).toBe('UNSET');
+
+      const whenSet = execFileSync('/bin/sh', ['-c', RIVET_STARTUP_ORPHAN_GUARD_SCRIPT], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          RIVET_ENGINE_BIN: fakeEnginePath,
+          RIVET_READY_URL: 'http://127.0.0.1:1/never-ready',
+          RIVET_STARTUP_GUARD_DIR: dir,
+          RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES: '12884901888',
+        },
+        timeout: 15_000,
+      }).trim();
+      expect(whenSet).toBe('SET:12884901888');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
