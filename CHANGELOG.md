@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-17
+
+### Added
+
+- **Rivet storage resilience, S3 cold-store caching, and fresh-cluster partition helpers (`typekro/rivet`).**
+  - Added `RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS` (`600_000` ms / 10m) and configurable
+    `missingWorkerMs` and `partitionsPerCore` (`RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE = 1`)
+    across `createRivetControlPlaneResources` and the `rivetControlPlane` / `rivetControlPlaneS3`
+    KRO ResourceGraphDefinitions so transient volume detach/reattach cycles do not prematurely evict
+    replicas. (#329)
+  - Added `rivetS3ColdStoreDiskCacheBytes(diskSize)` to size the local S3 cold-store disk cache from
+    the PVC capacity while preserving Rivet 3.1.3's `>= 4 GiB` floor reserve and a `>= 2 GiB` log
+    budget (omitting the env var on `<= 6Gi` volumes so Rivet auto-sizes safely), plus optional
+    `coldStoreDiskCacheBytes` on `RivetControlPlaneS3Spec` wired via CEL `omit()`. (#329)
+  - Added `RIVET_DEFAULT_INITIAL_PARTITIONS` (`8`), `RivetPartitionProvisionOptions`, and
+    `buildRivetPartitionProvisionArgs(options)` with UUID validation for `--workers` to provision
+    fresh multi-replica clusters cleanly without altering existing manifests. (#329)
+
+### Changed
+
+- **Coalesced S3 cold-store defaults (`RIVET_S3_COLD_STORE_DEFAULTS`).** Raised
+  `WRITE_TO_COLD_AFTER_MS` to `300000` (5m, keeping `+10%` jitter strictly below Rivet's `480s`
+  `stop_timeout_ms`), raised `L0_MAX_SSTS` to `24` and `MANIFEST_REFRESH_MS` to `60000`, enabled
+  `DISK_CACHE_ON_FLUSH` and `DISK_CACHE_ON_COMPACTION` on S3 clusters (without being overridden by
+  file-system retention defaults in `rivetControlPlaneS3`), and kept `MEMTABLE_FLUSH_THROTTLE_MS` at
+  `30000` (30s) so multi-batch stop-readiness drains fit safely inside `stop_timeout_ms`. (#329)
+- **Full Kubernetes storage quantity parsing.** `rivetStorageDiskBudgets` and
+  `rivetS3ColdStoreDiskCacheBytes` now parse standard Kubernetes decimal, SI (`k`/`K`/`M`/`G`/`T`/
+  `P`/`E`), and binary (`Ki`–`Ei`) quantities including fractional values such as `20G` and
+  `20.5Gi`. (#329)
+
 ## [0.52.0] - 2026-12-17
 
 ### Added

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "packageVersion": "0.52.0",
+  "packageVersion": "0.53.0",
   "owners": {
     "advanced": {
       "files": 1,
@@ -207,10 +207,10 @@
     },
     "rivet": {
       "files": 7,
-      "rawBytes": 17796,
-      "surfaceBytes": 10055,
-      "docBytes": 7476,
-      "commentBytes": 7741
+      "rawBytes": 20387,
+      "surfaceBytes": 10991,
+      "docBytes": 9131,
+      "commentBytes": 9396
     },
     "rook": {
       "files": 16,
@@ -257,7 +257,7 @@
   },
   "reachable": {
     "files": 648,
-    "rawBytes": 2414191
+    "rawBytes": 2416782
   },
   "unreachable": {
     "files": 0,
