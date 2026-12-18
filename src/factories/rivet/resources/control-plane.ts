@@ -65,9 +65,31 @@ const FORBIDDEN_CREDENTIAL_KEY =
   /^(?:accesskeyid|secretaccesskey|sessiontoken|access_key_id|secret_access_key|session_token|aws_access_key_id|aws_secret_access_key|credentials)$/iu;
 const AWS_STATIC_KEY_VALUE = /(?:AKIA|ASIA)[A-Z0-9]{16}/u;
 
-const MIB = 1024 * 1024;
+const KIB = 1024;
+const MIB = 1024 * KIB;
 const GIB = 1024 * MIB;
 const TIB = 1024 * GIB;
+const PIB = 1024 * TIB;
+const EIB = 1024 * PIB;
+
+const STORAGE_UNIT_BYTES: Readonly<Record<string, number>> = {
+  Ki: KIB,
+  Mi: MIB,
+  Gi: GIB,
+  Ti: TIB,
+  Pi: PIB,
+  Ei: EIB,
+  k: 1_000,
+  K: 1_000,
+  M: 1_000_000,
+  G: 1_000_000_000,
+  T: 1_000_000_000_000,
+  P: 1_000_000_000_000_000,
+  E: 1_000_000_000_000_000_000,
+};
+
+const STORAGE_QUANTITY_PATTERN = /^(\d+(?:\.\d+)?|\.\d+)(Ki|Mi|Gi|Ti|Pi|Ei|k|K|M|G|T|P|E)?$/u;
+const WORKER_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 const CONFIGURE_RIVET_SCRIPT = [
   'set -eu',
@@ -131,10 +153,23 @@ function assertDnsLabel(value: string, field: string, resourceName: string): str
   return value;
 }
 
+function parseKubernetesStorageBytes(quantity: string): number | undefined {
+  const match = STORAGE_QUANTITY_PATTERN.exec(quantity.trim());
+  if (!match) return undefined;
+  const amount = Number(match[1]);
+  const unit = match[2];
+  const multiplier = unit === undefined ? 1 : STORAGE_UNIT_BYTES[unit];
+  if (multiplier === undefined) return undefined;
+  const bytes = amount * multiplier;
+  if (!Number.isFinite(bytes) || bytes <= 0) return undefined;
+  return Math.floor(bytes);
+}
+
 /**
  * Builds the `rivet-engine` CLI arguments for fresh multi-worker cluster partition
- * provisioning (`storage partition provision`). Defaults to `8` partitions so fresh
- * clusters avoid 32-partition cold-store overhead while never altering existing manifests.
+ * provisioning (`storage partition provision`). Defaults to `8` partitions
+ * ({@link RIVET_DEFAULT_INITIAL_PARTITIONS}) so fresh clusters avoid 32-partition
+ * cold-store overhead while never altering existing manifests.
  */
 export function buildRivetPartitionProvisionArgs(
   options: RivetPartitionProvisionOptions
@@ -150,7 +185,7 @@ export function buildRivetPartitionProvisionArgs(
   }
   if (options.workers.length === 0) {
     throw new ValidationError(
-      'Rivet partition provision requires at least one worker ID.',
+      'Rivet partition provision requires at least one worker UUID.',
       'RivetControlPlane',
       'rivet',
       'workers'
@@ -159,9 +194,9 @@ export function buildRivetPartitionProvisionArgs(
   const workers: string[] = [];
   for (const rawWorker of options.workers) {
     const worker = rawWorker.trim();
-    if (worker === '' || /\s/u.test(worker)) {
+    if (!WORKER_UUID_PATTERN.test(worker)) {
       throw new ValidationError(
-        `Rivet partition provision worker ID ${JSON.stringify(rawWorker)} must be non-empty without whitespace.`,
+        `Rivet partition provision worker ID ${JSON.stringify(rawWorker)} must be a valid UUID.`,
         'RivetControlPlane',
         'rivet',
         'workers'
@@ -194,34 +229,34 @@ export function buildRivetPartitionProvisionArgs(
 
 /**
  * Derives a bounded SlateDB cold-store local disk cache budget for S3-backed
- * replicas from the PVC size (`60%` of PVC capacity, clamped to `256 MiB..12 GiB`).
+ * replicas from the PVC size while preserving Rivet 3.1.3's `>= 4 GiB` disk
+ * reserve plus at least `2 GiB` usable log-shard headroom (`max(6 GiB, 40%)`),
+ * clamped to `12 GiB`. Returns `undefined` when the PVC is unparseable or leaves
+ * less than `256 MiB` after headroom (for example `<= 6Gi`) so the caller omits
+ * the env var and lets Rivet auto-size safely.
  */
-export function rivetS3ColdStoreDiskCacheBytes(diskSize: string): number {
-  const match = /^(\d+)(Mi|Gi|Ti)$/u.exec(diskSize.trim());
-  if (!match) return RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES;
-  const amount = Number(match[1]);
-  const unit = match[2];
-  const bytes = amount * (unit === 'Ti' ? TIB : unit === 'Gi' ? GIB : MIB);
-  return Math.min(12 * GIB, Math.max(256 * MIB, Math.floor(bytes * 0.6)));
+export function rivetS3ColdStoreDiskCacheBytes(diskSize: string): number | undefined {
+  const bytes = parseKubernetesStorageBytes(diskSize);
+  if (bytes === undefined) return undefined;
+  const availableForCache = bytes - Math.max(6 * GIB, Math.floor(bytes * 0.4));
+  if (availableForCache < 256 * MIB) return undefined;
+  return Math.min(12 * GIB, Math.floor(availableForCache));
 }
 
 /**
  * Derives bounded per-replica log-shard and cold-store cache byte budgets from
- * a Kubernetes storage quantity (e.g. `5Gi`, `10Gi`), leaving ~85% of the PVC
- * available for file-system object storage and WAL data.
+ * a Kubernetes storage quantity (e.g. `5Gi`, `10Gi`, `20G`, `20.5Gi`), leaving
+ * ~85% of the PVC available for file-system object storage and WAL data.
  */
 export function rivetStorageDiskBudgets(diskSize: string): RivetStorageDiskBudgets {
-  const match = /^(\d+)(Mi|Gi|Ti)$/u.exec(diskSize.trim());
-  if (!match) {
+  const bytes = parseKubernetesStorageBytes(diskSize);
+  if (bytes === undefined) {
     return {
       logShardMaxDiskBytes: RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES,
       logShardMaxRetainedPayloadBytes: RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES,
       coldStoreDiskCacheBytes: RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES,
     };
   }
-  const amount = Number(match[1]);
-  const unit = match[2];
-  const bytes = amount * (unit === 'Ti' ? TIB : unit === 'Gi' ? GIB : MIB);
   const clamp = (value: number, min: number, max: number): number =>
     Math.min(max, Math.max(min, Math.floor(value)));
   const logShardMaxDiskBytes = clamp(bytes * 0.1, 256 * MIB, 4 * GIB);
@@ -471,13 +506,11 @@ export function createRivetControlPlaneResources(
   const curlImage = options.curlImage ?? RIVET_DEFAULT_CURL_IMAGE;
   const diskSize = options.diskSize ?? '50Gi';
   const diskBudgets = rivetStorageDiskBudgets(diskSize);
-  const initialPartitions =
-    options.initialPartitions ?? (replicas === 1 ? 1 : RIVET_DEFAULT_INITIAL_PARTITIONS);
   // Single-worker clusters auto-provision on boot; multi-worker clusters leave
   // `storage.auto_provision_partitions` unset by default (Rivet 3.1.3 warns if set on
   // multi-worker clusters and uses `storage partition provision` + balancer instead).
   const autoProvisionPartitions =
-    options.autoProvisionPartitions ?? (replicas === 1 ? initialPartitions : undefined);
+    options.autoProvisionPartitions ?? (replicas === 1 ? 1 : undefined);
   // One worker has nowhere to place replicas; several balance partitions across zones.
   const storageBalancingEnabled = options.storageBalancingEnabled ?? replicas > 1;
   const missingWorkerMs = options.missingWorkerMs ?? RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS;
@@ -490,14 +523,6 @@ export function createRivetControlPlaneResources(
   const coldStoreDiskCacheBytes =
     options.coldStoreDiskCacheBytes ??
     (sharedDisk ? diskBudgets.coldStoreDiskCacheBytes : rivetS3ColdStoreDiskCacheBytes(diskSize));
-  if (!Number.isInteger(initialPartitions) || initialPartitions < 1) {
-    throw new ValidationError(
-      `Rivet control plane initialPartitions must be a positive integer (received ${String(initialPartitions)}).`,
-      'RivetControlPlane',
-      name,
-      'initialPartitions'
-    );
-  }
   if (
     autoProvisionPartitions !== undefined &&
     (!Number.isInteger(autoProvisionPartitions) || autoProvisionPartitions < 1)
@@ -533,7 +558,10 @@ export function createRivetControlPlaneResources(
       'logShardMaxDiskBytes'
     );
   }
-  if (!Number.isInteger(coldStoreDiskCacheBytes) || coldStoreDiskCacheBytes < 1) {
+  if (
+    coldStoreDiskCacheBytes !== undefined &&
+    (!Number.isInteger(coldStoreDiskCacheBytes) || coldStoreDiskCacheBytes < 1)
+  ) {
     throw new ValidationError(
       `Rivet control plane coldStoreDiskCacheBytes must be a positive integer (received ${String(coldStoreDiskCacheBytes)}).`,
       'RivetControlPlane',
@@ -729,10 +757,14 @@ export function createRivetControlPlaneResources(
       name: 'RIVET__STORAGE__BALANCING__PARTITIONS_PER_CORE',
       value: String(partitionsPerCore),
     },
-    {
-      name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
-      value: String(coldStoreDiskCacheBytes),
-    },
+    ...(coldStoreDiskCacheBytes !== undefined
+      ? [
+          {
+            name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES',
+            value: String(coldStoreDiskCacheBytes),
+          },
+        ]
+      : []),
     ...(sharedDisk
       ? [
           {
@@ -973,6 +1005,5 @@ export function createRivetControlPlaneResources(
     engines,
     configure,
     nodeEndpoint: endpoint,
-    initialPartitions,
   };
 }

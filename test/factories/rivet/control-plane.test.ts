@@ -45,25 +45,26 @@ describe('typekro/rivet control plane', () => {
     expect(RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE).toBe(1);
   });
 
-  it('builds fresh-cluster partition provision CLI args defaulting to 8 partitions', () => {
-    expect(
-      buildRivetPartitionProvisionArgs({ workers: ['worker-0', 'worker-1', 'worker-2'] })
-    ).toEqual([
+  it('builds fresh-cluster partition provision CLI args defaulting to 8 partitions and validates worker UUIDs', () => {
+    const worker0 = '00000000-0000-4000-8000-000000000001';
+    const worker1 = '00000000-0000-4000-8000-000000000002';
+    const worker2 = '00000000-0000-4000-8000-000000000003';
+    expect(buildRivetPartitionProvisionArgs({ workers: [worker0, worker1, worker2] })).toEqual([
       'storage',
       'partition',
       'provision',
       '--partitions',
       '8',
       '--workers',
-      'worker-0',
-      'worker-1',
-      'worker-2',
+      worker0,
+      worker1,
+      worker2,
     ]);
     expect(
       buildRivetPartitionProvisionArgs({
         partitions: 16,
         concurrency: 8,
-        workers: ['w0', 'w1'],
+        workers: [worker0, worker1],
       })
     ).toEqual([
       'storage',
@@ -74,50 +75,92 @@ describe('typekro/rivet control plane', () => {
       '--concurrency',
       '8',
       '--workers',
-      'w0',
-      'w1',
+      worker0,
+      worker1,
     ]);
-    expect(() => buildRivetPartitionProvisionArgs({ workers: [] })).toThrow(/at least one worker/u);
-    expect(() => buildRivetPartitionProvisionArgs({ partitions: 0, workers: ['w0'] })).toThrow(
+    expect(() => buildRivetPartitionProvisionArgs({ workers: [] })).toThrow(ValidationError);
+    expect(() => buildRivetPartitionProvisionArgs({ workers: ['worker-0'] })).toThrow(
+      ValidationError
+    );
+    expect(() => buildRivetPartitionProvisionArgs({ workers: ['worker-0'] })).toThrow(
+      /valid UUID/u
+    );
+    expect(() => buildRivetPartitionProvisionArgs({ partitions: 0, workers: [worker0] })).toThrow(
       /positive integer/u
     );
   });
 
-  it('scales and clamps S3 cold-store local disk cache budgets from PVC size', () => {
+  it('scales S3 cold-store local disk cache budgets preserving >= 4 GiB reserve and >= 2 GiB log headroom', () => {
     const MIB = 1024 * 1024;
     const GIB = 1024 * MIB;
-    expect(rivetS3ColdStoreDiskCacheBytes('256Mi')).toBe(256 * MIB);
-    expect(rivetS3ColdStoreDiskCacheBytes('5Gi')).toBe(3 * GIB);
-    expect(rivetS3ColdStoreDiskCacheBytes('10Gi')).toBe(6 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('256Mi')).toBeUndefined();
+    expect(rivetS3ColdStoreDiskCacheBytes('5Gi')).toBeUndefined();
+    expect(rivetS3ColdStoreDiskCacheBytes('6Gi')).toBeUndefined();
+    expect(rivetS3ColdStoreDiskCacheBytes('6.25Gi')).toBe(256 * MIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('8Gi')).toBe(2 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('10Gi')).toBe(4 * GIB);
     expect(rivetS3ColdStoreDiskCacheBytes('20Gi')).toBe(12 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('20.5Gi')).toBe(12 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('20G')).toBe(12_000_000_000);
     expect(rivetS3ColdStoreDiskCacheBytes('50Gi')).toBe(12 * GIB);
-    expect(rivetS3ColdStoreDiskCacheBytes('unparseable')).toBe(
-      RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES
-    );
+    expect(rivetS3ColdStoreDiskCacheBytes('1Ti')).toBe(12 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes(String(20 * GIB))).toBe(12 * GIB);
+    expect(rivetS3ColdStoreDiskCacheBytes('unparseable')).toBeUndefined();
+    expect(rivetS3ColdStoreDiskCacheBytes('')).toBeUndefined();
+    expect(rivetS3ColdStoreDiskCacheBytes('0Gi')).toBeUndefined();
+    expect(rivetS3ColdStoreDiskCacheBytes('-20Gi')).toBeUndefined();
+    expect(rivetS3ColdStoreDiskCacheBytes('20GB')).toBeUndefined();
   });
 
-  it('scales and clamps disk budgets from Kubernetes storage quantities', () => {
+  it('scales and clamps disk budgets from full Kubernetes storage quantities', () => {
+    const MIB = 1024 * 1024;
+    const GIB = 1024 * MIB;
     expect(rivetStorageDiskBudgets('5Gi')).toEqual({
-      logShardMaxDiskBytes: 512 * 1024 * 1024,
+      logShardMaxDiskBytes: 512 * MIB,
       logShardMaxRetainedPayloadBytes: RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES,
-      coldStoreDiskCacheBytes: 256 * 1024 * 1024,
+      coldStoreDiskCacheBytes: 256 * MIB,
     });
     expect(rivetStorageDiskBudgets('10Gi')).toEqual({
-      logShardMaxDiskBytes: 1024 * 1024 * 1024,
-      logShardMaxRetainedPayloadBytes: 256 * 1024 * 1024,
-      coldStoreDiskCacheBytes: 512 * 1024 * 1024,
+      logShardMaxDiskBytes: GIB,
+      logShardMaxRetainedPayloadBytes: 256 * MIB,
+      coldStoreDiskCacheBytes: 512 * MIB,
+    });
+    expect(rivetStorageDiskBudgets('20G')).toEqual({
+      logShardMaxDiskBytes: 2_000_000_000,
+      logShardMaxRetainedPayloadBytes: 500_000_000,
+      coldStoreDiskCacheBytes: 1_000_000_000,
+    });
+    expect(rivetStorageDiskBudgets('20.5Gi')).toEqual({
+      logShardMaxDiskBytes: Math.floor(20.5 * GIB * 0.1),
+      logShardMaxRetainedPayloadBytes: 512 * MIB,
+      coldStoreDiskCacheBytes: Math.floor(20.5 * GIB * 0.05),
     });
     expect(rivetStorageDiskBudgets('50Gi')).toEqual({
-      logShardMaxDiskBytes: 4 * 1024 * 1024 * 1024,
-      logShardMaxRetainedPayloadBytes: 512 * 1024 * 1024,
-      coldStoreDiskCacheBytes: 2 * 1024 * 1024 * 1024,
+      logShardMaxDiskBytes: 4 * GIB,
+      logShardMaxRetainedPayloadBytes: 512 * MIB,
+      coldStoreDiskCacheBytes: 2 * GIB,
+    });
+    expect(rivetStorageDiskBudgets('1Ti')).toEqual({
+      logShardMaxDiskBytes: 4 * GIB,
+      logShardMaxRetainedPayloadBytes: 512 * MIB,
+      coldStoreDiskCacheBytes: 2 * GIB,
+    });
+    expect(rivetStorageDiskBudgets(String(10 * GIB))).toEqual({
+      logShardMaxDiskBytes: GIB,
+      logShardMaxRetainedPayloadBytes: 256 * MIB,
+      coldStoreDiskCacheBytes: 512 * MIB,
     });
     expect(rivetStorageDiskBudgets('1Gi')).toEqual({
-      logShardMaxDiskBytes: 256 * 1024 * 1024,
-      logShardMaxRetainedPayloadBytes: 64 * 1024 * 1024,
-      coldStoreDiskCacheBytes: 128 * 1024 * 1024,
+      logShardMaxDiskBytes: 256 * MIB,
+      logShardMaxRetainedPayloadBytes: 64 * MIB,
+      coldStoreDiskCacheBytes: 128 * MIB,
     });
     expect(rivetStorageDiskBudgets('unparseable')).toEqual({
+      logShardMaxDiskBytes: RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES,
+      logShardMaxRetainedPayloadBytes: RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES,
+      coldStoreDiskCacheBytes: RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES,
+    });
+    expect(rivetStorageDiskBudgets('-10Gi')).toEqual({
       logShardMaxDiskBytes: RIVET_DEFAULT_LOG_SHARD_MAX_DISK_BYTES,
       logShardMaxRetainedPayloadBytes: RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES,
       coldStoreDiskCacheBytes: RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES,
@@ -143,7 +186,6 @@ describe('typekro/rivet control plane', () => {
 
     expect(handles.serviceAccount).toBeUndefined();
     expect(handles.disruptionBudget).toBeUndefined();
-    expect(handles.initialPartitions).toBe(1);
     expect(handles.nodeEndpoint).toBe('http://rivet.platform-rivet.svc.cluster.local:6420');
 
     expect(handles.api.spec).toMatchObject({
@@ -422,7 +464,7 @@ describe('typekro/rivet control plane', () => {
           value: String(12 * 1024 * 1024 * 1024),
         },
         { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '300000' },
-        { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '600000' },
+        { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '240000' },
         { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '24' },
         { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_FLUSH', value: 'true' },
         { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_COMPACTION', value: 'true' },
@@ -435,17 +477,37 @@ describe('typekro/rivet control plane', () => {
         (entry) => entry.name === 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS'
       )?.value
     );
+    const memtableFlushThrottleMs = Number(
+      RIVET_S3_COLD_STORE_DEFAULTS.find(
+        (entry) => entry.name === 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS'
+      )?.value
+    );
     // Rivet validates that write_to_cold_after_ms + 10% jitter stays strictly below
-    // storage.stop_timeout_ms (default 480000 ms).
+    // storage.stop_timeout_ms (default 480000 ms), and memtable_flush_throttle_ms must
+    // also stay well below stop_timeout_ms so blocked drains can flush before shutdown.
     expect(writeToColdAfterMs * 1.1).toBeLessThan(480_000);
+    expect(memtableFlushThrottleMs).toBeLessThanOrEqual(300_000);
+    expect(memtableFlushThrottleMs).toBeLessThan(480_000);
     expect(envNames).not.toContain('RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH');
     expect(envNames).not.toContain('RIVET__STORAGE__AUTO_PROVISION_PARTITIONS');
     expect(envNames).not.toContain('RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES');
-    expect(handles.initialPartitions).toBe(8);
     expect(envNames.some((name) => /ACCESS_KEY|SECRET/u.test(name))).toBe(false);
   });
 
-  it('allows overriding missingWorkerMs, partitionsPerCore, initialPartitions, and coldStoreDiskCacheBytes on S3 clusters', () => {
+  it('omits coldStoreDiskCacheBytes on small S3 PVCs so Rivet auto-sizes safely, while honoring explicit overrides', () => {
+    const smallS3 = createRivetControlPlaneResources({
+      name: 'rivet',
+      namespace: 'platform-rivet',
+      replicas: 3,
+      diskSize: '5Gi',
+      objectStorage: { kind: 's3', bucket: 'example-rivet', region: 'us-east-1' },
+      namespacePools: [{ namespace: 'default', pools: ['actors'] }],
+    });
+    const smallEnvNames = (smallS3.engines.spec.template.spec?.containers[0]?.env ?? []).map(
+      (entry) => entry.name
+    );
+    expect(smallEnvNames).not.toContain('RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES');
+
     const handles = createRivetControlPlaneResources({
       name: 'rivet',
       namespace: 'platform-rivet',
@@ -453,12 +515,10 @@ describe('typekro/rivet control plane', () => {
       diskSize: '20Gi',
       missingWorkerMs: 900_000,
       partitionsPerCore: 2,
-      initialPartitions: 12,
       coldStoreDiskCacheBytes: 1024 * 1024 * 1024,
       objectStorage: { kind: 's3', bucket: 'example-rivet', region: 'us-east-1' },
       namespacePools: [{ namespace: 'default', pools: ['actors'] }],
     });
-    expect(handles.initialPartitions).toBe(12);
     const env = handles.engines.spec.template.spec?.containers[0]?.env ?? [];
     expect(env).toEqual(
       expect.arrayContaining([
@@ -612,13 +672,6 @@ describe('typekro/rivet control plane', () => {
     expect(() =>
       createRivetControlPlaneResources({
         ...base,
-        initialPartitions: 0,
-      })
-    ).toThrow(/initialPartitions/u);
-
-    expect(() =>
-      createRivetControlPlaneResources({
-        ...base,
         namespacePools: [],
       })
     ).toThrow(/at least one namespacePools entry/u);
@@ -651,6 +704,12 @@ describe('typekro/rivet control plane', () => {
     expect(s3Yaml).toContain('RIVET__OBJECT_STORAGE__PRIMARY__S3__REGION');
     expect(s3Yaml).toContain('RIVET__OBJECT_STORAGE__PRIMARY__S3__PREFIX');
     expect(s3Yaml).toContain('RIVET__STORAGE__BALANCING__MISSING_WORKER_MS');
+    expect(s3Yaml).toContain('coldStoreDiskCacheBytes:');
+    expect(s3Yaml).toContain(
+      '${has(schema.spec.coldStoreDiskCacheBytes) ? schema.spec.coldStoreDiskCacheBytes : omit()}'
+    );
+    expect(s3Yaml).not.toContain(`value: '${RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES}'`);
+    expect(s3Yaml).not.toContain('RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES');
     expect(s3Yaml).not.toContain(
       "name: RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_COMPACTION\n                    value: 'false'"
     );

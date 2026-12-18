@@ -71,7 +71,7 @@ export interface RivetStorageDiskBudgets {
 export interface RivetPartitionProvisionOptions {
   /** Number of initial partitions to provision on an empty cluster. Defaults to `8`. */
   readonly partitions?: number;
-  /** Worker IDs participating in the initial cluster placement (at least one). */
+  /** Worker UUIDs participating in the initial cluster placement (at least one). */
   readonly workers: readonly string[];
   /** Optional coordinator request concurrency for provisioning (`--concurrency`). */
   readonly concurrency?: number;
@@ -101,10 +101,8 @@ export interface RivetControlPlaneOptions {
   readonly storageClassName?: string;
   /** Graceful shutdown period in seconds (minimum `30`). Defaults to `660`. */
   readonly terminationGracePeriodSeconds?: number;
-  /** Storage partition count to auto-provision on startup. Defaults to `initialPartitions` (`1`) when `replicas === 1`. */
+  /** Storage partition count to auto-provision on startup. Defaults to `1` when `replicas === 1`, omitted when `replicas > 1`. */
   readonly autoProvisionPartitions?: number;
-  /** Initial partition count for fresh clusters (`1` for single-node, `8` for multi-replica). Never alters an existing manifest. */
-  readonly initialPartitions?: number;
   /** Whether Rivet's multi-worker tablet balancer is enabled. Defaults to `replicas > 1`. */
   readonly storageBalancingEnabled?: boolean;
   /** Milliseconds before the balancer treats a missing worker as lost. Defaults to `600000` (10m). */
@@ -113,7 +111,7 @@ export interface RivetControlPlaneOptions {
   readonly partitionsPerCore?: number;
   /** Explicit log-shard disk budget in bytes for file-system object storage. */
   readonly logShardMaxDiskBytes?: number;
-  /** Explicit cold-store disk cache budget in bytes. Defaults to PVC-derived budget (`60%` up to `12GiB` on S3). */
+  /** Explicit cold-store disk cache budget in bytes. On S3, defaults to PVC-derived budget preserving `>= 6 GiB` headroom (omitted on `<= 6Gi` PVCs so Rivet auto-sizes). */
   readonly coldStoreDiskCacheBytes?: number;
   /** Kubernetes Secret holding the engine admin token. Defaults to `${name}-token`. */
   readonly tokenSecretName?: string;
@@ -159,8 +157,6 @@ export interface RivetControlPlaneResourceHandles {
   readonly engines: Enhanced<V1StatefulSetSpec, V1StatefulSetStatus>;
   readonly configure: Enhanced<V1JobSpec, V1JobStatus>;
   readonly nodeEndpoint: string;
-  /** Resolved initial partition target for fresh cluster provisioning (`1` for single-node, `8` by default for multi-replica). */
-  readonly initialPartitions: number;
 }
 
 /** ArkType spec schema for the single-node file-system `rivetControlPlane` RGD. */
@@ -186,6 +182,7 @@ export const RivetControlPlaneS3Spec = type({
   s3Bucket: type(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/).and('string <= 63'),
   s3Region: type(/^[a-z0-9][a-z0-9-]{0,62}$/).and('string <= 63'),
   s3Prefix: type(/^[A-Za-z0-9](?:[A-Za-z0-9._/-]*[A-Za-z0-9._-])?$/).and('string <= 256'),
+  'coldStoreDiskCacheBytes?': type(/^[1-9][0-9]*$/).and('string <= 20'),
 });
 
 /** Inferred spec type for `rivetControlPlaneS3`. */

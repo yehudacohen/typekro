@@ -71,6 +71,8 @@ await factory.deploy({
   s3Bucket: 'example-rivet-state',
   s3Region: 'us-east-1',
   s3Prefix: 'rivet/control-plane',
+  // Optional: omit to let Rivet auto-size its cold-store disk cache from PVC free space.
+  coldStoreDiskCacheBytes: '12884901888',
 });
 ```
 
@@ -79,21 +81,21 @@ await factory.deploy({
 | Export | Description |
 | --- | --- |
 | `createRivetControlPlaneResources(options)` | Composable direct-mode factory producing API/peer Services, NetworkPolicy, StatefulSet, optional ServiceAccount and PDB, and namespace/pool bootstrap Job |
-| `rivetStorageDiskBudgets(diskSize)` | Computes bounded per-replica log-shard and cold-store cache byte budgets from a Kubernetes storage quantity |
-| `rivetS3ColdStoreDiskCacheBytes(diskSize)` | Computes bounded SlateDB cold-store local disk cache bytes for S3-backed replicas (`60%` of PVC clamped to `256 MiB..12 GiB`) |
-| `buildRivetPartitionProvisionArgs(options)` | Builds `rivet-engine storage partition provision` CLI args for fresh multi-replica clusters (defaults to `8` partitions; refuses non-empty manifests) |
-| `RIVET_DEFAULT_INITIAL_PARTITIONS` | Default initial partition count (`8`) when provisioning a fresh multi-replica cluster |
+| `rivetStorageDiskBudgets(diskSize)` | Computes bounded per-replica log-shard and cold-store cache byte budgets from a Kubernetes storage quantity (supports binary `Ki..Ei`, SI `k..E`, decimals, and plain bytes) |
+| `rivetS3ColdStoreDiskCacheBytes(diskSize)` | Computes bounded SlateDB cold-store local disk cache bytes for S3-backed replicas while preserving `>= 4 GiB` reserve + `>= 2 GiB` log headroom (`max(6 GiB, 40%)`, capped at `12 GiB`; returns `undefined` on `<= 6Gi` or unparseable quantities so Rivet auto-sizes) |
+| `buildRivetPartitionProvisionArgs(options)` | Builds `rivet-engine storage partition provision` CLI args for fresh multi-replica clusters with validated worker UUIDs (defaults to `8` partitions; refuses non-empty manifests) |
+| `RIVET_DEFAULT_INITIAL_PARTITIONS` | Default initial partition count (`8`) used by `buildRivetPartitionProvisionArgs` for fresh multi-replica clusters (single-node clusters use `autoProvisionPartitions`) |
 | `RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE` | Default per-core tablet balancer cap (`1`) |
 | `RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS` | Default missing-worker grace period (`600000 ms` / 10m) before tablet rebalancing evicts an unreachable worker |
 | `rivetControlPlane` | Single-node file-system KRO `ResourceGraphDefinition` (`RivetControlPlane`) |
-| `rivetControlPlaneS3` | S3 workload-identity KRO `ResourceGraphDefinition` (`RivetControlPlaneS3`) |
+| `rivetControlPlaneS3` | S3 workload-identity KRO `ResourceGraphDefinition` (`RivetControlPlaneS3`, with optional `coldStoreDiskCacheBytes` override) |
 | `rivetControlPlaneAdminToken` | Direct-mode `Opaque` admin-token `Secret` resource graph |
 | `RIVET_DEFAULT_ENGINE_IMAGE` | Pinned multi-arch Rivet engine `3.1.3` digest |
 | `RIVET_STARTUP_ORPHAN_GUARD_SCRIPT` | Non-destructive `/bin/sh` startup wrapper that prunes verified empty `volume_seq=0` WAL stubs |
 | `RIVET_STORAGE_OVERLOAD_RETRY` | Log-shard overload backoff hint (`3000 ms`) |
 | `RIVET_NODE_CONNECT_ADMISSION_DEFAULTS` | Pegboard runner-connect admission limits (`20/s`, burst `40`, retry `2000 ms`) |
 | `RIVET_STORAGE_RETENTION_DEFAULTS` | Bounded event/heartbeat retention and disk-cache settings for file-system storage |
-| `RIVET_S3_COLD_STORE_DEFAULTS` | Coalesced S3 cold-store flush, compaction, and background cold-read settings |
+| `RIVET_S3_COLD_STORE_DEFAULTS` | Coalesced S3 cold-store flush (`300 s`), memtable flush throttle (`240 s`, below the `480 s` stop timeout), compaction, local disk-cache, and background cold-read settings |
 
 ## Resources created by `createRivetControlPlaneResources`
 
