@@ -46,7 +46,9 @@ describe('typekro/rivet control plane', () => {
   });
 
   it('builds fresh-cluster partition provision CLI args defaulting to 8 partitions', () => {
-    expect(buildRivetPartitionProvisionArgs({ workers: ['worker-0', 'worker-1', 'worker-2'] })).toEqual([
+    expect(
+      buildRivetPartitionProvisionArgs({ workers: ['worker-0', 'worker-1', 'worker-2'] })
+    ).toEqual([
       'storage',
       'partition',
       'provision',
@@ -649,7 +651,9 @@ describe('typekro/rivet control plane', () => {
     expect(s3Yaml).toContain('RIVET__OBJECT_STORAGE__PRIMARY__S3__REGION');
     expect(s3Yaml).toContain('RIVET__OBJECT_STORAGE__PRIMARY__S3__PREFIX');
     expect(s3Yaml).toContain('RIVET__STORAGE__BALANCING__MISSING_WORKER_MS');
-    expect(s3Yaml).not.toContain("name: RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_COMPACTION\n                    value: 'false'");
+    expect(s3Yaml).not.toContain(
+      "name: RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_COMPACTION\n                    value: 'false'"
+    );
     for (const entry of RIVET_S3_COLD_STORE_DEFAULTS) {
       expect(s3Yaml).toContain(entry.name);
     }
