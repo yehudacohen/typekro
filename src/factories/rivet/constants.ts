@@ -118,20 +118,23 @@ export const RIVET_STORAGE_RETENTION_DEFAULTS = [
 // tiny L0 SSTs every few seconds across all partitions and compact every 4 L0s,
 // driving excessive PUT/GET/LIST request churn. Coalescing cold flushes over
 // 5 m / 8 MiB (must satisfy write_to_cold_after_ms * 1.1 < stop_timeout_ms,
-// whose default is 480 s) and memtable flushes over 4 m (240 s, leaving 50%
-// shutdown/drain headroom below the 480 s stop timeout while still cutting
-// flush cadence 8x vs the 30 s default), raising L0 compaction thresholds to
-// 24 SSTs, caching flushed and compacted SSTs in the local cold-store disk
-// cache, refreshing manifests every 60 s, capping auto-balancing at 1 partition
-// per core, and raising background cold-read concurrency to 16 cuts S3 API
-// churn substantially while keeping hot reads local and speeding up catch-up.
+// whose default is 480 s), raising L0 compaction thresholds to 24 SSTs,
+// caching flushed and compacted SSTs in the local cold-store disk cache,
+// refreshing manifests every 60 s, capping auto-balancing at 1 partition per
+// core, and raising background cold-read concurrency to 16 cuts S3 API churn
+// substantially while keeping hot reads local and speeding up catch-up.
+// Keep memtable_flush_throttle_ms at 30 s: stop-readiness tiering flushes at
+// most 1,024 records per throttle window, so keeping 30 s lets multi-batch
+// blocked drains complete comfortably inside the 480 s stop timeout while
+// write_to_cold_after_ms / write_to_cold_above_bytes govern steady-state S3
+// coalescing.
 
 /** Coalesced cold-store flush, compaction, local caching, and catch-up defaults for S3 storage. */
 export const RIVET_S3_COLD_STORE_DEFAULTS = [
   { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '300000' },
   { name: 'RIVET__STORAGE__WRITE_TO_COLD_ABOVE_BYTES', value: '8388608' },
   { name: 'RIVET__STORAGE__FLUSH_PIGGYBACK_MIN_BYTES', value: '1048576' },
-  { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '240000' },
+  { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '30000' },
   { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '24' },
   { name: 'RIVET__STORAGE__COLD_STORE__COMPACTED_SST_BYTES', value: '67108864' },
   { name: 'RIVET__STORAGE__COLD_STORE__UNFLUSHED_BUDGET_BYTES', value: '67108864' },

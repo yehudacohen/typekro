@@ -464,7 +464,7 @@ describe('typekro/rivet control plane', () => {
           value: String(12 * 1024 * 1024 * 1024),
         },
         { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '300000' },
-        { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '240000' },
+        { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '30000' },
         { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '24' },
         { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_FLUSH', value: 'true' },
         { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_COMPACTION', value: 'true' },
@@ -483,11 +483,12 @@ describe('typekro/rivet control plane', () => {
       )?.value
     );
     // Rivet validates that write_to_cold_after_ms + 10% jitter stays strictly below
-    // storage.stop_timeout_ms (default 480000 ms), and memtable_flush_throttle_ms must
-    // also stay well below stop_timeout_ms so blocked drains can flush before shutdown.
+    // storage.stop_timeout_ms (default 480000 ms), and stop-readiness tiering flushes
+    // at most 1,024 records per throttle window so multiple batches must fit well inside
+    // the 480 s stop timeout.
     expect(writeToColdAfterMs * 1.1).toBeLessThan(480_000);
-    expect(memtableFlushThrottleMs).toBeLessThanOrEqual(300_000);
-    expect(memtableFlushThrottleMs).toBeLessThan(480_000);
+    expect(memtableFlushThrottleMs).toBeLessThanOrEqual(60_000);
+    expect(memtableFlushThrottleMs * 8).toBeLessThan(480_000);
     expect(envNames).not.toContain('RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH');
     expect(envNames).not.toContain('RIVET__STORAGE__AUTO_PROVISION_PARTITIONS');
     expect(envNames).not.toContain('RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES');

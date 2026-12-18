@@ -95,7 +95,7 @@ await factory.deploy({
 | `RIVET_STORAGE_OVERLOAD_RETRY` | Log-shard overload backoff hint (`3000 ms`) |
 | `RIVET_NODE_CONNECT_ADMISSION_DEFAULTS` | Pegboard runner-connect admission limits (`20/s`, burst `40`, retry `2000 ms`) |
 | `RIVET_STORAGE_RETENTION_DEFAULTS` | Bounded event/heartbeat retention and disk-cache settings for file-system storage |
-| `RIVET_S3_COLD_STORE_DEFAULTS` | Coalesced S3 cold-store flush (`300 s`), memtable flush throttle (`240 s`, below the `480 s` stop timeout), compaction, local disk-cache, and background cold-read settings |
+| `RIVET_S3_COLD_STORE_DEFAULTS` | Coalesced S3 cold-store flush (`300 s`), multi-batch-safe memtable flush throttle (`30 s` for `1,024`-record stop-readiness drains inside the `480 s` stop timeout), compaction, local disk-cache, and background cold-read settings |
 
 ## Resources created by `createRivetControlPlaneResources`
 
