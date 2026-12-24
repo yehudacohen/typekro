@@ -2,8 +2,14 @@ import { describe, expect, it } from 'bun:test';
 import * as Diff from 'alchemy/Diff';
 import type { Input } from 'alchemy/Input';
 import * as Output from 'alchemy/Output';
+import * as ProviderMod from 'alchemy/Provider';
+import { Effect } from 'effect';
 import {
   detectKroResourceIdentityDriftForTest,
+  driftCheckConnectionPropsForTest,
+  hasUnresolvedKubeConfigOptionsForTest,
+  KroResource,
+  kroProviderWithHooks,
   shouldReplaceKroResourceIdentityForTest,
   waitForPersistedIdentityDeletionForTest,
 } from '../../../src/alchemy/resource-registration.js';
@@ -398,5 +404,127 @@ describe('Alchemy persisted TypeKro resource drift', () => {
     ).rejects.toThrow(
       'Alchemy drift check could not read v1/Namespace application-system: forbidden'
     );
+  });
+
+  it('prefers resolved kubeConfigOptions and httpTimeouts from news for drift checks and falls back to olds', () => {
+    const staleKubeConfig = {
+      cluster: { name: 'example-cluster', server: 'https://cluster.example.test' },
+      user: {
+        name: 'example-user',
+        exec: {
+          apiVersion: 'client.authentication.k8s.io/v1beta1',
+          command: 'example-cred-helper',
+          args: ['--profile', 'expired-profile'],
+        },
+      },
+    };
+    const currentKubeConfig = {
+      cluster: { name: 'example-cluster', server: 'https://cluster.example.test' },
+      user: {
+        name: 'example-user',
+        exec: {
+          apiVersion: 'client.authentication.k8s.io/v1beta1',
+          command: 'example-cred-helper',
+          args: ['--profile', 'current-profile'],
+        },
+      },
+    };
+    const olds = {
+      ...props,
+      kubeConfigOptions: staleKubeConfig,
+      options: { httpTimeouts: { default: 10_000 } },
+    } as TypeKroResourceProps<Resource>;
+
+    // Uses news kubeConfigOptions and httpTimeouts while preserving olds identity/metadata.
+    const overlaid = driftCheckConnectionPropsForTest(olds, {
+      ...olds,
+      kubeConfigOptions: currentKubeConfig,
+      options: { httpTimeouts: { default: 45_000 } },
+    });
+    expect(overlaid.kubeConfigOptions).toEqual(currentKubeConfig);
+    expect(overlaid.options?.httpTimeouts).toEqual({ default: 45_000 });
+    expect(overlaid.resource).toBe(olds.resource);
+    expect(overlaid.namespace).toBe(olds.namespace);
+
+    // Changing only kubeConfigOptions never triggers a destructive identity replacement.
+    expect(
+      shouldReplaceKroResourceIdentityForTest(
+        olds,
+        { ...olds, kubeConfigOptions: currentKubeConfig },
+        output
+      )
+    ).toBe(false);
+
+    // Falls back to olds.kubeConfigOptions when news omits it.
+    const withoutKubeConfig: TypeKroResourceProps<Resource> = {
+      resource: deployed as Resource,
+      namespace: 'default',
+      deploymentStrategy: 'direct',
+    };
+    expect(driftCheckConnectionPropsForTest(olds, withoutKubeConfig).kubeConfigOptions).toEqual(
+      staleKubeConfig
+    );
+    expect(driftCheckConnectionPropsForTest(olds, undefined)).toBe(olds);
+
+    // Falls back to olds when news.kubeConfigOptions contains an unresolved Alchemy Output
+    // at the helper level, while diff() short-circuits to undefined so stale olds credentials
+    // are never sent to the cluster.
+    const unresolvedKubeConfig = {
+      cluster: { name: 'example-cluster', server: 'https://cluster.example.test' },
+      user: {
+        name: 'example-user',
+        exec: {
+          apiVersion: 'client.authentication.k8s.io/v1beta1',
+          command: '/nonexistent/stale-cred-helper',
+          args: ['--profile', Output.asOutput('pending-profile')],
+        },
+      },
+    };
+    const unresolvedNews = {
+      ...olds,
+      kubeConfigOptions: unresolvedKubeConfig,
+    } as unknown as Input<TypeKroResourceProps<Resource>>;
+    expect(hasUnresolvedKubeConfigOptionsForTest(unresolvedNews)).toBe(true);
+    expect(hasUnresolvedKubeConfigOptionsForTest(withoutKubeConfig)).toBe(false);
+    expect(hasUnresolvedKubeConfigOptionsForTest({ ...olds, kubeConfigOptions: currentKubeConfig })).toBe(false);
+    expect(hasUnresolvedKubeConfigOptionsForTest(undefined)).toBe(false);
+    const unresolvedResult = driftCheckConnectionPropsForTest(olds, unresolvedNews);
+    expect(unresolvedResult.kubeConfigOptions).toEqual(staleKubeConfig);
+  });
+
+  it('short-circuits diff() without calling Kubernetes when news.kubeConfigOptions is unresolved', async () => {
+    const staleKubeConfig = {
+      cluster: { name: 'example-cluster', server: 'https://127.0.0.1:1' },
+      user: {
+        name: 'example-user',
+        exec: {
+          apiVersion: 'client.authentication.k8s.io/v1beta1',
+          command: '/nonexistent/expired-cred-helper',
+          args: ['--profile', 'expired-profile'],
+        },
+      },
+    };
+    const olds = {
+      ...props,
+      kubeConfigOptions: staleKubeConfig,
+    } as TypeKroResourceProps<Resource>;
+    const unresolvedNews = {
+      ...olds,
+      kubeConfigOptions: Output.asOutput(staleKubeConfig),
+    } as unknown as Input<TypeKroResourceProps<Resource>>;
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const provider = yield* ProviderMod.findProvider(KroResource);
+        if (!provider.diff) throw new Error('Expected KroResource provider diff handler');
+        return yield* provider.diff({
+          id: 'example-namespace',
+          olds,
+          news: unresolvedNews,
+          output,
+        });
+      }).pipe(Effect.provide(kroProviderWithHooks()))
+    );
+    expect(result).toBeUndefined();
   });
 });
