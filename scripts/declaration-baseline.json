@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "packageVersion": "0.53.0",
+  "packageVersion": "0.54.0",
   "owners": {
     "advanced": {
       "files": 1,
-      "rawBytes": 4370,
-      "surfaceBytes": 3224,
+      "rawBytes": 4552,
+      "surfaceBytes": 3406,
       "docBytes": 1111,
       "commentBytes": 1146
     },
@@ -18,10 +18,10 @@
     },
     "alchemy": {
       "files": 16,
-      "rawBytes": 93789,
-      "surfaceBytes": 36839,
-      "docBytes": 56325,
-      "commentBytes": 56950
+      "rawBytes": 95476,
+      "surfaceBytes": 37712,
+      "docBytes": 57139,
+      "commentBytes": 57764
     },
     "apisix": {
       "files": 10,
@@ -81,10 +81,10 @@
     },
     "core": {
       "files": 276,
-      "rawBytes": 915382,
-      "surfaceBytes": 418029,
-      "docBytes": 485974,
-      "commentBytes": 497353
+      "rawBytes": 921666,
+      "surfaceBytes": 419416,
+      "docBytes": 490871,
+      "commentBytes": 502250
     },
     "crowdsec": {
       "files": 11,
@@ -257,7 +257,7 @@
   },
   "reachable": {
     "files": 648,
-    "rawBytes": 2416782
+    "rawBytes": 2424935
   },
   "unreachable": {
     "files": 0,
