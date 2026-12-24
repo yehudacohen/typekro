@@ -335,9 +335,22 @@ export function kroProviderWithHooks(hooks: KroResourceEffectHooks = {}) {
           }
           return { action: 'replace' as const };
         }
+        if (hasUnresolvedKubeConfigOptions(news)) {
+          // Defer drift probing when incoming kubeConfigOptions is still an unresolved
+          // plan-time expression (for example an upstream cluster connection Output).
+          // Falling back to olds.kubeConfigOptions would authenticate with potentially
+          // stale persisted credentials before reconcile can apply the current ones.
+          // Returning undefined lets Alchemy's normal prop-diff schedule update once resolved.
+          return undefined;
+        }
         return yield* Effect.tryPromise({
           try: (abortSignal) =>
-            detectKroResourceIdentityDrift(olds, output, undefined, abortSignal),
+            detectKroResourceIdentityDrift(
+              driftCheckConnectionProps(olds, news),
+              output,
+              undefined,
+              abortSignal
+            ),
           catch: ensureError,
         });
       }),
@@ -1011,6 +1024,76 @@ async function waitForPersistedIdentityDeletion(
   }
 }
 
+function hasUnresolvedKubeConfigOptions<T extends Enhanced<unknown, unknown>>(
+  news: Input<TypeKroResourceProps<T>> | undefined
+): boolean {
+  if (news === undefined || news === null) {
+    return false;
+  }
+  // An unresolved whole-props Alchemy Output is function/proxy-shaped; treat it
+  // as unresolved so diff() defers instead of falling back to stale olds.
+  if (typeof news !== 'object') {
+    return !Diff.isResolved(news);
+  }
+  if (!('kubeConfigOptions' in news)) {
+    return !Diff.isResolved(news);
+  }
+  const nextKubeConfigOptions = Reflect.get(news, 'kubeConfigOptions');
+  return (
+    nextKubeConfigOptions !== undefined &&
+    nextKubeConfigOptions !== null &&
+    !Diff.isResolved(nextKubeConfigOptions)
+  );
+}
+
+/**
+ * Build connection props for a persisted-state drift check.
+ *
+ * `olds` retains the last-deployed resource identity and persisted metadata,
+ * while `news` carries the current invocation's caller connection settings
+ * (such as updated exec credential profiles in `kubeConfigOptions` or updated
+ * `options.httpTimeouts`). Prefer fully resolved values from `news` so a stale
+ * persisted credential cannot fail the drift check before reconcile can update
+ * the resource.
+ */
+function driftCheckConnectionProps<T extends Enhanced<unknown, unknown>>(
+  olds: TypeKroResourceProps<T>,
+  news: Input<TypeKroResourceProps<T>> | undefined
+): TypeKroResourceProps<T> {
+  if (typeof news !== 'object' || news === null) return olds;
+  const nextKubeConfigOptions =
+    'kubeConfigOptions' in news ? Reflect.get(news, 'kubeConfigOptions') : undefined;
+  const resolvedKubeConfigOptions =
+    nextKubeConfigOptions !== undefined &&
+    nextKubeConfigOptions !== null &&
+    Diff.isResolved(nextKubeConfigOptions)
+      ? (nextKubeConfigOptions as SerializableKubeConfigOptions)
+      : undefined;
+  const nextOptions = 'options' in news ? Reflect.get(news, 'options') : undefined;
+  const resolvedOptions =
+    typeof nextOptions === 'object' && nextOptions !== null && Diff.isResolved(nextOptions)
+      ? (nextOptions as DeploymentOptions)
+      : undefined;
+  const nextHttpTimeouts =
+    resolvedOptions !== undefined &&
+    'httpTimeouts' in resolvedOptions &&
+    resolvedOptions.httpTimeouts !== undefined
+      ? resolvedOptions.httpTimeouts
+      : undefined;
+  if (resolvedKubeConfigOptions === undefined && nextHttpTimeouts === undefined) {
+    return olds;
+  }
+  return {
+    ...olds,
+    ...(resolvedKubeConfigOptions !== undefined
+      ? { kubeConfigOptions: resolvedKubeConfigOptions }
+      : {}),
+    ...(nextHttpTimeouts !== undefined
+      ? { options: { ...olds.options, httpTimeouts: nextHttpTimeouts } }
+      : {}),
+  };
+}
+
 /**
  * Check persisted Alchemy state against the Kubernetes API before Alchemy
  * decides that an unchanged TypeKro resource is a no-op.
@@ -1067,6 +1150,12 @@ export const assertNoSingletonDriftForTest = _assertNoSingletonDrift;
 
 /** Test hook for persisted-state Kubernetes drift decisions. */
 export const detectKroResourceIdentityDriftForTest = detectKroResourceIdentityDrift;
+
+/** Test hook for drift-check connection option overlay (`news` over `olds`). */
+export const driftCheckConnectionPropsForTest = driftCheckConnectionProps;
+
+/** Test hook checking whether incoming `kubeConfigOptions` is still unresolved at diff time. */
+export const hasUnresolvedKubeConfigOptionsForTest = hasUnresolvedKubeConfigOptions;
 
 /** Test hook for terminating persisted-identity reconciliation. */
 export const waitForPersistedIdentityDeletionForTest = waitForPersistedIdentityDeletion;
