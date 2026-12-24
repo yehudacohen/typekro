@@ -98,6 +98,11 @@ export {
 // =============================================================================
 
 export type {
+  RequestPhase,
+  RequestStallDiagnostics,
+} from '../core/kubernetes/bun-http-library.js';
+export { TransportTimeoutError } from '../core/kubernetes/bun-http-library.js';
+export type {
   DurableKubeConfigOptions,
   KubeConfigConsumer,
   KubeConfigCredentialBinding,
