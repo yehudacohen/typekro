@@ -492,7 +492,7 @@ describe('Alchemy persisted TypeKro resource drift', () => {
     expect(unresolvedResult.kubeConfigOptions).toEqual(staleKubeConfig);
   });
 
-  it('short-circuits diff() without calling Kubernetes when news.kubeConfigOptions is unresolved', async () => {
+  it('short-circuits diff() without calling Kubernetes when news or news.kubeConfigOptions is unresolved', async () => {
     const staleKubeConfig = {
       cluster: { name: 'example-cluster', server: 'https://127.0.0.1:1' },
       user: {
@@ -508,23 +508,42 @@ describe('Alchemy persisted TypeKro resource drift', () => {
       ...props,
       kubeConfigOptions: staleKubeConfig,
     } as TypeKroResourceProps<Resource>;
-    const unresolvedNews = {
+    const unresolvedFieldNews = {
       ...olds,
       kubeConfigOptions: Output.asOutput(staleKubeConfig),
     } as unknown as Input<TypeKroResourceProps<Resource>>;
+    const unresolvedWholePropsNews = Output.asOutput(
+      olds
+    ) as unknown as Input<TypeKroResourceProps<Resource>>;
 
-    const result = await Effect.runPromise(
+    expect(hasUnresolvedKubeConfigOptionsForTest(unresolvedWholePropsNews)).toBe(true);
+
+    const diffBase = {
+      id: 'example-namespace',
+      fqn: 'test/example-namespace',
+      instanceId: 'example-namespace-instance',
+      oldBindings: [],
+      newBindings: [],
+      olds,
+      output,
+    };
+
+    const [fieldResult, wholePropsResult] = await Effect.runPromise(
       Effect.gen(function* () {
         const provider = yield* ProviderMod.findProvider(KroResource);
         if (!provider.diff) throw new Error('Expected KroResource provider diff handler');
-        return yield* provider.diff({
-          id: 'example-namespace',
-          olds,
-          news: unresolvedNews,
-          output,
+        const first = yield* provider.diff({
+          ...diffBase,
+          news: unresolvedFieldNews,
         });
+        const second = yield* provider.diff({
+          ...diffBase,
+          news: unresolvedWholePropsNews,
+        });
+        return [first, second] as const;
       }).pipe(Effect.provide(kroProviderWithHooks()))
     );
-    expect(result).toBeUndefined();
+    expect(fieldResult).toBeUndefined();
+    expect(wholePropsResult).toBeUndefined();
   });
 });

@@ -997,8 +997,16 @@ async function waitForPersistedIdentityDeletion(
 function hasUnresolvedKubeConfigOptions<T extends Enhanced<unknown, unknown>>(
   news: Input<TypeKroResourceProps<T>> | undefined
 ): boolean {
-  if (typeof news !== 'object' || news === null || !('kubeConfigOptions' in news)) {
+  if (news === undefined || news === null) {
     return false;
+  }
+  // An unresolved whole-props Alchemy Output is function/proxy-shaped; treat it
+  // as unresolved so diff() defers instead of falling back to stale olds.
+  if (typeof news !== 'object') {
+    return !Diff.isResolved(news);
+  }
+  if (!('kubeConfigOptions' in news)) {
+    return !Diff.isResolved(news);
   }
   const nextKubeConfigOptions = Reflect.get(news, 'kubeConfigOptions');
   return (
