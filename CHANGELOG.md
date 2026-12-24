@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-24
+
 ### Added
 
 - **Request timeouts say where the request stalled.** Under Bun, a request that runs out of budget
@@ -27,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Alchemy drift checks use current connection settings.** Drift reads use resolved incoming
+  kubeconfig options and HTTP timeouts, and defer while connection inputs or the complete props
+  remain unresolved Alchemy Outputs. This allows credential rotation and previews to proceed
+  without attempting reads with stale persisted settings. (#331)
 - **A read whose response body stalled after the headers arrived failed after its full 30-second
   budget.** The read hedge from #292 stopped once the response headers arrived, so a connection
   that delivered the headers and then never finished the body sat out the whole budget. This was
