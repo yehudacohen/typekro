@@ -23,6 +23,23 @@ export const RIVET_DEFAULT_LOG_SHARD_MAX_RETAINED_PAYLOAD_BYTES = 128 * 1024 * 1
 /** Default per-replica Rivet cold store disk cache budget (256 MiB, sized for a 5Gi PVC). */
 export const RIVET_DEFAULT_COLD_STORE_DISK_CACHE_BYTES = 256 * 1024 * 1024;
 
+// Well above the typical 2-3 minute block-storage detach/reattach and node-boot
+// window so the tablet balancer does not prematurely evict replicas during a
+// rolling node replacement or transient host restart.
+
+/** Default missing-worker grace period before tablet rebalancing evicts a worker (10m). */
+export const RIVET_DEFAULT_BALANCING_MISSING_WORKER_MS = 600_000;
+
+// Economical fresh multi-replica cluster partition count: 8 partitions yields 4x lower
+// baseline S3 cold-store request volume than 32 while distributing load across 3+ replicas.
+// Existing clusters keep their existing manifest partition count untouched.
+
+/** Default initial partition count when provisioning a fresh multi-replica cluster. */
+export const RIVET_DEFAULT_INITIAL_PARTITIONS = 8;
+
+/** Default per-core partition cap for Rivet's automatic tablet balancer. */
+export const RIVET_DEFAULT_BALANCING_PARTITIONS_PER_CORE = 1;
+
 // Strictly below `system-cluster-critical` (2,000,000,000) so it never preempts
 // CoreDNS/Karpenter/CSI controllers, while preempting ordinary priority-0
 // stateless pods off a volume-pinned AZ node during restarts.
@@ -99,23 +116,31 @@ export const RIVET_STORAGE_RETENTION_DEFAULTS = [
 // Verified against rivet-engine 3.1.3's DepotConfig (deny_unknown_fields):
 // when backed by object storage (S3), Rivet's default cold-store settings flush
 // tiny L0 SSTs every few seconds across all partitions and compact every 4 L0s,
-// driving excessive PUT/GET request churn. Coalescing cold flushes over
-// 60 s / 8 MiB (data remains replicated in block WALs), raising L0 compaction
-// thresholds, slowing manifest refreshes, capping auto-balancing at 1 partition
-// per core, and raising background cold-read concurrency to 16 cuts S3 API
-// churn by ~10x while speeding up replica catch-up.
+// driving excessive PUT/GET/LIST request churn. Coalescing cold flushes over
+// 5 m / 8 MiB (must satisfy write_to_cold_after_ms * 1.1 < stop_timeout_ms,
+// whose default is 480 s), raising L0 compaction thresholds to 24 SSTs,
+// caching flushed and compacted SSTs in the local cold-store disk cache,
+// refreshing manifests every 60 s, capping auto-balancing at 1 partition per
+// core, and raising background cold-read concurrency to 16 cuts S3 API churn
+// substantially while keeping hot reads local and speeding up catch-up.
+// Keep memtable_flush_throttle_ms at 30 s: stop-readiness tiering flushes at
+// most 1,024 records per throttle window, so keeping 30 s lets multi-batch
+// blocked drains complete comfortably inside the 480 s stop timeout while
+// write_to_cold_after_ms / write_to_cold_above_bytes govern steady-state S3
+// coalescing.
 
-/** Coalesced cold-store flush, compaction, and catch-up defaults for S3 object storage. */
+/** Coalesced cold-store flush, compaction, local caching, and catch-up defaults for S3 storage. */
 export const RIVET_S3_COLD_STORE_DEFAULTS = [
-  { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '60000' },
+  { name: 'RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS', value: '300000' },
   { name: 'RIVET__STORAGE__WRITE_TO_COLD_ABOVE_BYTES', value: '8388608' },
   { name: 'RIVET__STORAGE__FLUSH_PIGGYBACK_MIN_BYTES', value: '1048576' },
   { name: 'RIVET__STORAGE__MEMTABLE_FLUSH_THROTTLE_MS', value: '30000' },
-  { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '16' },
+  { name: 'RIVET__STORAGE__COLD_STORE__L0_MAX_SSTS', value: '24' },
   { name: 'RIVET__STORAGE__COLD_STORE__COMPACTED_SST_BYTES', value: '67108864' },
   { name: 'RIVET__STORAGE__COLD_STORE__UNFLUSHED_BUDGET_BYTES', value: '67108864' },
-  { name: 'RIVET__STORAGE__MANIFEST_REFRESH_MS', value: '15000' },
-  { name: 'RIVET__STORAGE__BALANCING__PARTITIONS_PER_CORE', value: '1' },
+  { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_FLUSH', value: 'true' },
+  { name: 'RIVET__STORAGE__COLD_STORE__DISK_CACHE_ON_COMPACTION', value: 'true' },
+  { name: 'RIVET__STORAGE__MANIFEST_REFRESH_MS', value: '60000' },
   { name: 'RIVET__STORAGE__MAX_BACKGROUND_COLD_READS', value: '16' },
 ] as const;
 
@@ -142,6 +167,9 @@ export const RIVET_S3_COLD_STORE_DEFAULTS = [
 
 /** Non-destructive `/bin/sh` startup wrapper that prunes verified empty `volume_seq=0` WAL stubs. */
 export const RIVET_STARTUP_ORPHAN_GUARD_SCRIPT = String.raw`set -u
+if [ -z "${'$'}{RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES:-}" ]; then
+  unset RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES
+fi
 RIVET_ENGINE_BIN="${'$'}{RIVET_ENGINE_BIN:-rivet-engine}"
 RIVET_READY_URL="${'$'}{RIVET_READY_URL:-http://127.0.0.1:6420/ready}"
 
